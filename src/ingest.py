@@ -17,7 +17,7 @@ import argparse
 import os
 import sys
 
-from src import db
+from src import db, db_turso
 from src.connectors import bac, comprar_ar, mendoza, pami, pbac
 from src.connectors.municipios import (
     avellaneda, berazategui, chivilcoy, escobar, florencio_varela,
@@ -80,6 +80,9 @@ def run(comprar_limit=None, bac_limit=None, pbac_pages=5, municipios=True, solo=
         si se pudo actualizar, para avisar en el buscador."""
         nonlocal total
         if not activo(clave, grupo):
+            return
+        if db_turso.ESCRITURAS_BLOQUEADAS:
+            print(f"== {titulo} == (omitida: la base rechaza escrituras)")
             return
         print(f"== {titulo} ==")
         try:
@@ -175,6 +178,9 @@ if __name__ == "__main__":
         # no se marca el job como fallido para no dejarlo en rojo todos los
         # dias por una fuente externa que no controlamos.
         codigo = 0
+        if db_turso.ESCRITURAS_BLOQUEADAS:
+            print("!! TURSO BLOQUEO LAS ESCRITURAS (cuota agotada): no se guardo nada. Revisar el plan en turso.tech.")
+            codigo = 1
     except BaseException as e:
         print(f"! la ingesta fallo: {e!r}")
         codigo = 1

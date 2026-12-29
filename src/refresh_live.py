@@ -17,7 +17,7 @@ import os
 import sys
 import time
 
-from src import db
+from src import db, db_turso
 from src.connectors import bac_live, comprar_ar_live, mendoza_live
 
 
@@ -74,6 +74,9 @@ if __name__ == "__main__":
         errores = run(max_paginas=args.max)
         # un portal caido no deja el job en rojo (se ve en el buscador)
         codigo = 0
+        if db_turso.ESCRITURAS_BLOQUEADAS:
+            print("!! TURSO BLOQUEO LAS ESCRITURAS (cuota agotada): no se guardo nada.")
+            codigo = 1
     except BaseException as e:
         print(f"! fallo: {e!r}")
         codigo = 1

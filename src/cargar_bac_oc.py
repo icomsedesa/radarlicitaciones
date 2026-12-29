@@ -10,7 +10,7 @@ Uso:
 import os
 import sys
 
-from src import db
+from src import db, db_turso
 from src.connectors import bac_adjudicaciones
 
 
@@ -33,6 +33,9 @@ def run(max_procesos=150) -> int:
 if __name__ == "__main__":
     try:
         codigo = run(int(sys.argv[1]) if len(sys.argv) > 1 else 150)
+        if db_turso.ESCRITURAS_BLOQUEADAS:
+            print("!! TURSO BLOQUEO LAS ESCRITURAS (cuota agotada): no se guardo nada.")
+            codigo = 1
     except BaseException as e:
         print(f"! fallo: {e!r}")
         codigo = 0  # no dejar el job en rojo por un portal ajeno

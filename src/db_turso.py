@@ -54,6 +54,12 @@ def _normalizar_url(url: str) -> str:
     return url
 
 
+# Se activa si Turso rechaza escrituras por cuota agotada ("BLOCKED"). Los
+# scripts de ingesta lo consultan para cortar rapido y terminar con error
+# (el job de GitHub se pone en rojo y avisa), en vez de seguir como si nada.
+ESCRITURAS_BLOQUEADAS = False
+
+
 def _con_reintentos(fn, intentos=4):
     """Turso a veces devuelve 5xx transitorios (502 en medio de una carga
     larga) y eso dejaba fuentes enteras sin actualizar. Se reintenta con
@@ -63,6 +69,10 @@ def _con_reintentos(fn, intentos=4):
         try:
             return fn()
         except Exception as e:
+            if "BLOCKED" in str(e):
+                global ESCRITURAS_BLOQUEADAS
+                ESCRITURAS_BLOQUEADAS = True
+                raise
             transitorio = "SERVER_ERROR" in str(e) or "HTTP status 5" in str(e)
             if not transitorio or i == intentos - 1:
                 raise
