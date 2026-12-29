@@ -564,9 +564,17 @@ def inicio():
         """
     ).fetchone()["c"]
 
-    ultima_actualizacion = conn.execute(
-        "SELECT MAX(actualizado_en) m FROM licitaciones"
-    ).fetchone()["m"]
+    # fecha de la ultima ingesta exitosa (las filas que no cambian ya no
+    # actualizan actualizado_en, ver UPSERT_SQL)
+    ultima_actualizacion = None
+    try:
+        ultima_actualizacion = conn.execute("SELECT MAX(ultimo_ok) m FROM estado_fuentes").fetchone()["m"]
+    except Exception:
+        pass
+    if not ultima_actualizacion:
+        ultima_actualizacion = conn.execute(
+            "SELECT MAX(actualizado_en) m FROM licitaciones"
+        ).fetchone()["m"]
 
     por_fuente_vigentes = conn.execute(
         f"""

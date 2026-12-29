@@ -109,8 +109,21 @@ ON CONFLICT(fuente, numero_proceso) DO UPDATE SET
     fecha_publicacion=excluded.fecha_publicacion, fecha_apertura=excluded.fecha_apertura,
     monto_estimado=excluded.monto_estimado, moneda=excluded.moneda, estado=excluded.estado,
     proveedor_adjudicado=excluded.proveedor_adjudicado, monto_adjudicado=excluded.monto_adjudicado,
-    url=excluded.url, actualizado_en=CURRENT_TIMESTAMP;
+    url=excluded.url, actualizado_en=CURRENT_TIMESTAMP
+WHERE titulo IS NOT excluded.titulo OR descripcion IS NOT excluded.descripcion
+   OR organismo IS NOT excluded.organismo OR jurisdiccion IS NOT excluded.jurisdiccion
+   OR tipo_procedimiento IS NOT excluded.tipo_procedimiento
+   OR fecha_publicacion IS NOT excluded.fecha_publicacion
+   OR fecha_apertura IS NOT excluded.fecha_apertura
+   OR monto_estimado IS NOT excluded.monto_estimado OR moneda IS NOT excluded.moneda
+   OR estado IS NOT excluded.estado
+   OR proveedor_adjudicado IS NOT excluded.proveedor_adjudicado
+   OR monto_adjudicado IS NOT excluded.monto_adjudicado OR url IS NOT excluded.url;
 """
+# El WHERE evita reescribir filas que no cambiaron: en Turso cada fila
+# escrita (tabla + indices) cuenta contra la cuota mensual, y reescribir
+# ~130 mil filas por dia agoto el plan gratuito (dic-2026: "SQL write
+# operations are forbidden") y dejo el sitio con error 500.
 
 
 COLUMNAS_UPSERT = tuple(dict.fromkeys(re.findall(r":(\w+)", UPSERT_SQL)))
@@ -123,15 +136,27 @@ def _solo_columnas(row):
     return {k: row.get(k) for k in COLUMNAS_UPSERT}
 
 
+_ESQUEMA_LISTO = False
+
+
 def get_connection():
+    global _ESQUEMA_LISTO
     conn = db_turso.conectar_desde_env()
     if conn is None:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(SCHEMA)
-    _migrar(conn)
+    if not _ESQUEMA_LISTO:
+        # Una sola vez por proceso, y tolerante a fallos: si la base esta en
+        # solo-lectura (cuota de escrituras agotada) el sitio igual tiene
+        # que poder leer y mostrar datos en vez de dar error 500.
+        try:
+            conn.executescript(SCHEMA)
+            _migrar(conn)
+            _ESQUEMA_LISTO = True
+        except Exception as e:
+            print(f"(esquema no verificado, base de solo lectura?): {str(e)[:120]}")
     return conn
 
 
@@ -189,11 +214,22 @@ def upsert_with_items(conn, rows):
         ).fetchall()
     }
 
+    # Renglones: solo se reescriben los de licitaciones cuya cantidad de
+    # renglones cambio (reescribir todo cada dia gasta la cuota de escrituras).
+    cuentas = {
+        r["licitacion_id"]: r["c"]
+        for r in conn.execute(
+            "SELECT licitacion_id, COUNT(*) c FROM licitacion_items GROUP BY licitacion_id"
+        ).fetchall()
+    }
+
     ids_afectados = []
     filas_items = []
     for clave, items in items_por_clave.items():
         licitacion_id = ids.get(clave)
         if licitacion_id is None:
+            continue
+        if cuentas.get(licitacion_id, 0) == len(items):
             continue
         ids_afectados.append((licitacion_id,))
         for item in items:
@@ -244,29 +280,54 @@ def upsert_live_estado(conn, rows):
     ni descripcion, p.ej. comprar_ar_live): si la licitacion ya existe (por
     la carga masiva del CSV) actualiza solo esos campos sin pisar monto/
     descripcion; si no existe, la inserta con lo que hay disponible.
-    Devuelve (n_actualizadas, n_insertadas)."""
-    n_update = 0
-    n_insert = 0
+    Solo escribe lo que cambio (ver nota en UPSERT_SQL sobre la cuota de
+    escrituras). Devuelve (n_actualizadas, n_insertadas): "actualizadas" =
+    las que ya existian (hayan cambiado o no)."""
+    rows = list(rows)
+    if not rows:
+        return 0, 0
+    campos_cmp = ("estado", "fecha_apertura", "titulo", "organismo", "tipo_procedimiento")
+
+    por_fuente = {}
+    for r in rows:
+        por_fuente.setdefault(r["fuente"], set()).add(r["numero_proceso"])
+    existentes = {}
+    for fuente, nums in por_fuente.items():
+        nums = sorted(nums)
+        for k in range(0, len(nums), 400):
+            lote = nums[k:k + 400]
+            marcas = ",".join("?" for _ in lote)
+            for e in conn.execute(
+                f"""SELECT fuente, numero_proceso, estado, fecha_apertura, titulo, organismo,
+                           tipo_procedimiento
+                    FROM licitaciones WHERE fuente = ? AND numero_proceso IN ({marcas})""",
+                [fuente, *lote],
+            ).fetchall():
+                existentes[(e["fuente"], e["numero_proceso"])] = e
+
+    # Turso (a diferencia de sqlite3 local) rechaza el execute si el dict de
+    # params trae claves de mas -- se filtra a las que hacen falta.
+    actualizar, insertar, vistos = [], [], set()
+    n_existentes = 0
     for row in rows:
-        # Turso (a diferencia de sqlite3 local) rechaza el execute si el
-        # dict de params trae claves de mas que no aparecen en el SQL (acá
-        # el resto de los campos del connector, como monto/descripcion, que
-        # esta funcion deliberadamente no toca) -- filtrar a las que hacen
-        # falta antes de mandarlo.
-        params = {k: row.get(k) for k in CAMPOS_REFRESH_ESTADO}
-        cur = conn.execute(REFRESH_ESTADO_SQL, params)
-        if cur.rowcount > 0:
-            n_update += 1
-        else:
-            conn.execute(UPSERT_SQL, {**{k: row.get(k) for k in (
-                "fuente", "numero_proceso", "titulo", "descripcion", "organismo",
-                "jurisdiccion", "tipo_procedimiento", "fecha_publicacion",
-                "fecha_apertura", "monto_estimado", "moneda", "estado",
-                "proveedor_adjudicado", "monto_adjudicado", "url",
-            )}})
-            n_insert += 1
+        clave = (row["fuente"], row["numero_proceso"])
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        e = existentes.get(clave)
+        if e is None:
+            insertar.append({k: row.get(k) for k in COLUMNAS_UPSERT})
+            continue
+        n_existentes += 1
+        if any(e[c] != row.get(c) for c in campos_cmp):
+            actualizar.append({k: row.get(k) for k in CAMPOS_REFRESH_ESTADO})
+
+    if actualizar:
+        conn.executemany(REFRESH_ESTADO_SQL, actualizar)
+    if insertar:
+        conn.executemany(UPSERT_SQL, insertar)
     conn.commit()
-    return n_update, n_insert
+    return n_existentes, len(insertar)
 
 
 def set_items(conn, fuente, numero_proceso, items, url=None):
