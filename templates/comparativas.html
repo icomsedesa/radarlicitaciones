@@ -79,6 +79,11 @@
   .monto{font-variant-numeric:tabular-nums;white-space:nowrap;}
   .empty{padding:40px;text-align:center;color:var(--text-muted);}
   .ganadora{color:var(--brand-teal);font-weight:700;}
+  .estado-cot{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--surface-2);color:var(--text-muted);white-space:nowrap;}
+  .estado-cot-2{background:#DDF1E4;color:#1F7A3E;}   /* aceptado */
+  .estado-cot-1{background:#FCEFC9;color:#946200;}   /* en negociacion */
+  .estado-cot-5{background:#DCEBF7;color:#1F5F95;}   /* enviado */
+  .estado-cot-3{background:#F7DCDC;color:#A12B2B;}   /* rechazado */
   a.titulo{color:var(--text);text-decoration:none;font-weight:600;}
   a.titulo:hover{color:var(--brand-teal-dark);text-decoration:underline;}
 
@@ -137,6 +142,12 @@
           {% endfor %}
         </div>
 
+        {% if hay_participaciones %}
+        <div class="pill-group">
+          <a class="pill pill-all {{ 'active' if participamos else '' }}" id="pill-participamos" href="{{ url_with(todas=(None if not participamos else 1), pagina=None) }}" title="Solo procesos en los que IcomSalud cotizó (según Oppen)">Solo donde participamos</a>
+        </div>
+        {% endif %}
+
         <div class="periodo-row">
           <span class="periodo-label">Período</span>
           <div class="periodo-toggle">
@@ -166,6 +177,13 @@
     qWrap.classList.toggle('has-value', qInput.value.trim().length > 0);
   }
 
+  // "Solo donde participamos" viene activo por defecto: se manda todas=1
+  // cuando el usuario lo apaga.
+  function sinFiltroParticipamos(){
+    const pill = document.getElementById('pill-participamos');
+    return !!pill && !pill.classList.contains('active');
+  }
+
   function currentParams(){
     const p = new URLSearchParams();
     if (qInput.value.trim()) p.set('q', qInput.value.trim());
@@ -173,6 +191,7 @@
     if (fuente) p.set('fuente', fuente.dataset.value);
     const periodo = document.querySelector('.periodo-btn.active');
     if (periodo) p.set('meses', periodo.dataset.meses);
+    if (sinFiltroParticipamos()) p.set('todas', '1');
     if (currentPage > 1) p.set('pagina', currentPage);
     return p;
   }
@@ -187,6 +206,7 @@
     if (qInput.value.trim()) p.set('q', qInput.value.trim());
     const periodo = document.querySelector('.periodo-btn.active');
     if (periodo) p.set('meses', periodo.dataset.meses);
+    if (sinFiltroParticipamos()) p.set('todas', '1');
 
     fetch('/api/comparativas/fuentes?' + p.toString())
       .then(r => r.json())
@@ -251,6 +271,16 @@
       aplicar(true);
     });
   });
+
+  const pillParticipamos = document.getElementById('pill-participamos');
+  if (pillParticipamos) {
+    pillParticipamos.addEventListener('click', e => {
+      e.preventDefault();
+      currentPage = 1;
+      pillParticipamos.classList.toggle('active');
+      aplicar(true);
+    });
+  }
 
   document.querySelectorAll('.periodo-btn').forEach(btn => {
     btn.addEventListener('click', e => {

@@ -101,6 +101,25 @@ CREATE TABLE IF NOT EXISTS detalle_leido (
     palabras_hash TEXT
 );
 
+-- Cotizaciones de IcomSalud enviadas a procesos (leidas de Oppen): sirven
+-- para saber en que procesos PARTICIPAMOS. `referencia` es el campo
+-- Referencia de la cotizacion (normalmente el N° de proceso); licitacion_id
+-- queda NULL mientras no se pueda vincular con un proceso del radar.
+CREATE TABLE IF NOT EXISTS participaciones (
+    oppen_ser_nr INTEGER PRIMARY KEY,
+    fecha TEXT,
+    cliente_codigo TEXT,
+    cliente TEXT,
+    referencia TEXT,
+    estado INTEGER,
+    total REAL,
+    moneda TEXT,
+    fecha_aceptada TEXT,
+    licitacion_id INTEGER,
+    actualizado_en TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_participaciones_lic ON participaciones(licitacion_id);
+
 -- Resultado de la ultima ingesta por fuente: si fallo, el buscador avisa
 -- al filtrar por esa fuente (los datos mostrados pueden estar viejos).
 CREATE TABLE IF NOT EXISTS estado_fuentes (
@@ -448,6 +467,129 @@ def guardar_detalle(conn, fuente, numero_proceso, licitacion_id, items, coincide
         (licitacion_id, palabras_hash),
     )
     conn.commit()
+
+
+ESTADOS_COTIZACION = {
+    5: "Enviado", 1: "En negociación", 2: "Aceptado", 3: "Rechazado", 4: "Vencido",
+}
+
+_RE_NUMERO_PROCESO = re.compile(r"\b(\d{1,5}-\d{1,5}-[A-Z]{2,5}\d{2})\b")
+
+
+def _clave_ref(texto):
+    """'P.A. 20/2027' y 'PA 20-2027' -> 'PA202027': solo letras y numeros."""
+    return re.sub(r"[^A-Z0-9]", "", (texto or "").upper())
+
+
+def _indice_procesos(conn):
+    """{numero_proceso en mayusculas: licitacion_id} y {clave normalizada: id}.
+    Si un mismo numero existe en varias fuentes se prefiere BAC / COMPR.AR."""
+    prioridad = {"bac": 0, "comprar_ar": 1}
+    exacto, normal = {}, {}
+    filas = conn.execute("SELECT id, fuente, numero_proceso FROM licitaciones").fetchall()
+    for r in sorted(filas, key=lambda r: prioridad.get(r["fuente"], 9)):
+        num = (r["numero_proceso"] or "").strip().upper()
+        if not num:
+            continue
+        exacto.setdefault(num, r["id"])
+        normal.setdefault(_clave_ref(num), r["id"])
+    return exacto, normal
+
+
+def vincular_referencia(referencia, indice):
+    """licitacion_id del proceso al que apunta la Referencia de la cotizacion,
+    o None. Primero busca un numero con forma de proceso de BAC/COMPR.AR
+    (p.ej. 423-4330-CME26) y despues compara la referencia entera
+    normalizada (PAMI, PBAC, municipios usan formatos libres)."""
+    exacto, normal = indice
+    ref = (referencia or "").strip().upper()
+    if not ref:
+        return None
+    m = _RE_NUMERO_PROCESO.search(ref)
+    if m and m.group(1) in exacto:
+        return exacto[m.group(1)]
+    if ref in exacto:
+        return exacto[ref]
+    clave = _clave_ref(ref)
+    return normal.get(clave) if len(clave) >= 6 else None
+
+
+def sincronizar_participaciones(conn, cotizaciones):
+    """Carga las cotizaciones de Oppen (dicts con SerNr, TransDate, CustCode,
+    CustName, RefStr, Status, Total, Currency, AcceptedDate) y las vincula con
+    los procesos del radar. Solo escribe lo que cambio (cuota de Turso) y
+    reintenta vincular las que quedaron sin proceso. Devuelve
+    (n_cotizaciones, n_vinculadas, n_escritas)."""
+    cotizaciones = list(cotizaciones)
+    indice = _indice_procesos(conn)
+    actuales = {
+        r["oppen_ser_nr"]: r
+        for r in conn.execute("SELECT * FROM participaciones").fetchall()
+    }
+    escritas = 0
+    vinculadas = 0
+    for c in cotizaciones:
+        ser = c.get("SerNr")
+        if ser is None:
+            continue
+        lic_id = vincular_referencia(c.get("RefStr"), indice)
+        vinculadas += 1 if lic_id else 0
+        nuevo = (
+            c.get("TransDate"), c.get("CustCode"), c.get("CustName"), c.get("RefStr"),
+            c.get("Status"), c.get("Total"), c.get("Currency"), c.get("AcceptedDate"), lic_id,
+        )
+        previo = actuales.get(ser)
+        if previo is not None and (
+            previo["fecha"], previo["cliente_codigo"], previo["cliente"], previo["referencia"],
+            previo["estado"], previo["total"], previo["moneda"], previo["fecha_aceptada"],
+            previo["licitacion_id"],
+        ) == nuevo:
+            continue
+        conn.execute(
+            """INSERT INTO participaciones
+               (oppen_ser_nr, fecha, cliente_codigo, cliente, referencia, estado, total,
+                moneda, fecha_aceptada, licitacion_id, actualizado_en)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(oppen_ser_nr) DO UPDATE SET
+                 fecha=excluded.fecha, cliente_codigo=excluded.cliente_codigo,
+                 cliente=excluded.cliente, referencia=excluded.referencia,
+                 estado=excluded.estado, total=excluded.total, moneda=excluded.moneda,
+                 fecha_aceptada=excluded.fecha_aceptada, licitacion_id=excluded.licitacion_id,
+                 actualizado_en=CURRENT_TIMESTAMP""",
+            (ser,) + nuevo,
+        )
+        escritas += 1
+    conn.commit()
+    return len(cotizaciones), vinculadas, escritas
+
+
+def revincular_participaciones(conn):
+    """Vuelve a intentar vincular las cotizaciones sin proceso (porque el
+    proceso se ingesto despues de la cotizacion). Devuelve cuantas vinculo."""
+    pendientes = conn.execute(
+        "SELECT oppen_ser_nr, referencia FROM participaciones WHERE licitacion_id IS NULL"
+    ).fetchall()
+    if not pendientes:
+        return 0
+    indice = _indice_procesos(conn)
+    n = 0
+    for r in pendientes:
+        lic_id = vincular_referencia(r["referencia"], indice)
+        if lic_id:
+            conn.execute("UPDATE participaciones SET licitacion_id=? WHERE oppen_ser_nr=?",
+                         (lic_id, r["oppen_ser_nr"]))
+            n += 1
+    conn.commit()
+    return n
+
+
+def tiene_participaciones(conn):
+    """True si ya se cargaron cotizaciones de Oppen (la tabla existe y no
+    esta vacia). Mientras no, no se filtra nada por 'participamos'."""
+    try:
+        return conn.execute("SELECT 1 FROM participaciones LIMIT 1").fetchone() is not None
+    except Exception:
+        return False
 
 
 def tiene_coincidencias(conn):

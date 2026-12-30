@@ -5,7 +5,7 @@
 </div>
 {% endif %}
 
-<p class="muted" style="margin:-8px 0 14px;font-size:13px;">Mostrando {{ shown }} de {{ total }} ofertas de los últimos {{ meses }} meses</p>
+<p class="muted" style="margin:-8px 0 14px;font-size:13px;">Mostrando {{ shown }} de {{ total }} ofertas de los últimos {{ meses }} meses{% if participamos %} · solo procesos donde participamos{% endif %}</p>
 
 <div class="table-wrap">
   {% if rows %}
@@ -13,7 +13,7 @@
     <thead>
       <tr>
         <th>Fuente</th><th>N° proceso</th><th>Licitación</th><th>Organismo</th>
-        <th>Apertura</th><th>Proveedor</th><th>CUIT</th><th>Fecha oferta / OC</th><th>Monto</th>
+        <th>Apertura</th>{% if hay_participaciones %}<th>Nuestra cotización</th>{% endif %}<th>Proveedor</th><th>CUIT</th><th>Fecha oferta / OC</th><th>Monto</th>
       </tr>
     </thead>
     <tbody>
@@ -24,6 +24,7 @@
         <td>{{ r.titulo or '(sin título)' }}</td>
         <td>{{ r.organismo or '—' }}</td>
         <td>{{ r.fecha_apertura[:16].replace('T',' ') if r.fecha_apertura else '—' }}</td>
+        {% if hay_participaciones %}<td>{% if r.nuestro_estado_nombre %}<span class="estado-cot estado-cot-{{ r.nuestro_estado }}">{{ r.nuestro_estado_nombre }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
         <td>{{ r.proveedor or '—' }}{% if r.origen == 'orden_compra' %} <span class="ganadora" title="Dato de la orden de compra publicada en BAC: muestra solo quién ganó, no las demás ofertas">★ adjudicada (OC)</span>{% elif r.es_ganadora %} <span class="ganadora">★ menor precio</span>{% endif %}</td>
         <td>{{ r.cuit or '—' }}</td>
         <td>{{ r.fecha_oferta or '—' }}</td>

@@ -470,9 +470,16 @@ FUENTES_COMPARATIVAS = [
 ]
 
 
-def _comparativas_condiciones():
-    """Filtros comunes (meses + texto), sin el de fuente -- reutilizado
-    tanto por la consulta principal como por el desglose por fuente."""
+def _participamos_activo(conn):
+    """El filtro "solo donde participamos" esta activo por defecto, siempre
+    que ya haya cotizaciones de Oppen cargadas (si no, mostraria una pagina
+    vacia). Se desactiva con ?todas=1."""
+    return request.args.get("todas", "") != "1" and db.tiene_participaciones(conn)
+
+
+def _comparativas_condiciones(conn):
+    """Filtros comunes (meses + texto + participamos), sin el de fuente --
+    reutilizado tanto por la consulta principal como por el desglose."""
     q = request.args.get("q", "").strip()
     try:
         meses = int(request.args.get("meses", MESES_DEFAULT))
@@ -483,6 +490,11 @@ def _comparativas_condiciones():
 
     condiciones = ["l.fecha_apertura >= :desde"]
     params = {"desde": (datetime.now() - timedelta(days=meses * 30.44)).isoformat()}
+    if _participamos_activo(conn):
+        # solo interesan los procesos en los que IcomSalud cotizo (Oppen)
+        condiciones.append(
+            "EXISTS (SELECT 1 FROM participaciones pa WHERE pa.licitacion_id = l.id)"
+        )
     if q:
         condiciones.append(
             "(o.proveedor LIKE :q OR l.titulo LIKE :q "
@@ -496,11 +508,11 @@ def _por_fuente_comparativas(conn=None):
     """Desglose de ofertas por fuente bajo los MISMOS filtros que la
     busqueda actual (meses/texto), sin el propio filtro de fuente --
     mismo criterio que _por_fuente_actual() para el buscador general."""
-    _, _, condiciones, params = _comparativas_condiciones()
-    where = "WHERE " + " AND ".join(condiciones)
     conn_propia = conn is None
     if conn_propia:
         conn = db.get_connection()
+    _, _, condiciones, params = _comparativas_condiciones(conn)
+    where = "WHERE " + " AND ".join(condiciones)
     rows = conn.execute(
         f"""
         SELECT l.fuente, COUNT(*) c
@@ -524,13 +536,15 @@ def _comparativas():
     (botones 12/6/3 meses) -- comparativas mas viejas pierden utilidad para
     cotizar y solo suman ruido."""
     fuente = request.args.get("fuente", "").strip()
-    q, meses, condiciones, params = _comparativas_condiciones()
     try:
         pagina = max(1, int(request.args.get("pagina", "1")))
     except ValueError:
         pagina = 1
 
     conn = db.get_connection()
+    q, meses, condiciones, params = _comparativas_condiciones(conn)
+    participamos = _participamos_activo(conn)
+    hay_participaciones = db.tiene_participaciones(conn)
 
     por_fuente = _por_fuente_comparativas(conn)
 
@@ -539,11 +553,19 @@ def _comparativas():
         params = {**params, "fuente": fuente}
     where = "WHERE " + " AND ".join(condiciones)
 
+    # estado de NUESTRA cotizacion en Oppen (si hay varias, la mas avanzada)
+    estado_sql = (
+        """,
+               (SELECT pa.estado FROM participaciones pa WHERE pa.licitacion_id = l.id
+                ORDER BY CASE pa.estado WHEN 2 THEN 0 WHEN 1 THEN 1 WHEN 5 THEN 2 WHEN 4 THEN 3 ELSE 4 END
+                LIMIT 1) AS nuestro_estado"""
+        if hay_participaciones else ""
+    )
     query = f"""
         SELECT o.id AS oferta_id, o.proveedor, o.cuit, o.monto, o.moneda,
                o.fecha_oferta, o.es_ganadora, o.origen,
                l.id AS licitacion_id, l.fuente, l.numero_proceso, l.titulo,
-               l.organismo, l.fecha_apertura
+               l.organismo, l.fecha_apertura{estado_sql}
         FROM licitacion_ofertas o
         JOIN licitaciones l ON l.id = o.licitacion_id
         {where}
@@ -551,6 +573,8 @@ def _comparativas():
         LIMIT {PAGE_SIZE} OFFSET {(pagina - 1) * PAGE_SIZE}
     """
     rows = [dict(r) for r in conn.execute(query, params).fetchall()]
+    for r in rows:
+        r["nuestro_estado_nombre"] = db.ESTADOS_COTIZACION.get(r.get("nuestro_estado"))
 
     total = conn.execute(
         f"""
@@ -568,6 +592,7 @@ def _comparativas():
         rows=rows, total=total, q=q, fuente=fuente, pagina=pagina, total_paginas=total_paginas,
         shown=len(rows), meses=meses, meses_validos=MESES_VALIDOS,
         fuentes=FUENTES_COMPARATIVAS, por_fuente=por_fuente,
+        participamos=participamos, hay_participaciones=hay_participaciones,
     )
 
 
