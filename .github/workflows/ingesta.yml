@@ -47,6 +47,16 @@ jobs:
         if: always()
         run: python -m src.refresh_live
 
+      - name: Cotizaciones de Oppen (en que procesos participamos)
+        # Lee las cotizaciones de IcomSalud por la API REST de Oppen y las
+        # vincula con los procesos. Requiere los secretos OPPEN_USUARIO y
+        # OPPEN_CLAVE del environment "radar"; sin ellos se omite.
+        if: always()
+        env:
+          OPPEN_USUARIO: ${{ secrets.OPPEN_USUARIO }}
+          OPPEN_CLAVE: ${{ secrets.OPPEN_CLAVE }}
+        run: python -m src.sync_oppen --api
+
       - name: Adjudicatarios de BAC (ordenes de compra publicas)
         if: always()
         run: python -m src.cargar_bac_oc

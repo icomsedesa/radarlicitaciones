@@ -206,3 +206,18 @@ si el envío falla, se reintenta en la corrida siguiente.
 - Opcionales (variables de entorno): `ALERTA_DESTINO` (varios, separados por
   coma), `SMTP_SERVIDOR` (por defecto `smtp.gmail.com`), `SMTP_PUERTO` (587) y
   `APP_URL` para los links del mail.
+
+## Participación en procesos (Oppen)
+
+`python -m src.sync_oppen --api` lee las cotizaciones de IcomSalud (no borrador)
+por la API REST de Oppen (aplicación `RADARLIC`, solo lectura del registro
+`Quote`; docs en `https://icomsalud.oppen.io/genericapi/RADARLIC/docs/`) y las
+vincula, por el campo Referencia, con los procesos del radar. Con eso,
+Comparativas muestra solo los procesos en los que participamos y el estado de
+nuestra cotización.
+
+- Secretos del environment `radar` en GitHub: `OPPEN_USUARIO` y `OPPEN_CLAVE`
+  (usuario de Oppen con acceso a esa API). Sin ellos el paso se omite.
+- Probar sin escribir en la base: `python -m src.sync_oppen --api --probar`
+  (con `OPPEN_USUARIO` y `OPPEN_CLAVE` en el `.env` local).
+- La API admite 60 pedidos por minuto; una carga completa usa unos 6.
