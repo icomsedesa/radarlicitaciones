@@ -187,7 +187,7 @@
           </tbody>
         </table>
         <p class="torta-nota">
-          <b>Ganado</b>: cotizaciones aceptadas · <b>En curso</b>: enviadas o en negociación · <b>No ganado</b>: rechazadas o vencidas (estado de la cotización en Oppen, clientes del grupo PU).
+          <b>Ganado</b>: cotizaciones aceptadas · <b>En curso</b>: enviadas o en negociación · <b>No ganado</b>: rechazadas o vencidas (estado de la cotización en Oppen). Solo cuentan cotizaciones a clientes del grupo PU cuya Referencia es un proceso licitatorio.
           {% if torta.oc_nuestras.n %}<br>Según las órdenes de compra, nos adjudicaron <b>{{ torta.oc_nuestras.n }}</b> proceso{{ 's' if torta.oc_nuestras.n != 1 }} por <b>${{ '{:,.0f}'.format(torta.oc_nuestras.monto) }}</b>.{% endif %}
           {% if torta.otras_monedas %}<br>{{ torta.otras_monedas }} cotizaci{{ 'ones' if torta.otras_monedas != 1 else 'ón' }} en otra moneda no se incluye{{ 'n' if torta.otras_monedas != 1 }}.{% endif %}
         </p>

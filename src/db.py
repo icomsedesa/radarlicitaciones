@@ -503,6 +503,23 @@ ESTADOS_COTIZACION = {
 _RE_NUMERO_PROCESO = re.compile(r"\b(\d{1,5}-\d{1,5}-[A-Z]{2,5}\d{2})\b")
 
 
+# Una cotizacion "participa" en una licitacion solo si su Referencia es un
+# proceso licitatorio (en Oppen tambien se cotiza fuera de licitaciones:
+# compras directas, texto libre como "SIN FECHA CX" o "HTAL DEL NIÑO"...).
+_RE_PROCESO_LARGO = re.compile(r"\b\d{1,5}(?:/\d+)?-\d{1,6}-[A-Z]{2,5}\d{2}\b")  # 423-4330-CME26
+_RE_NUMERO_ANIO = re.compile(r"(?<![\d/])\d{1,6}\s*/\s*(?:20)?\d{2}(?![\d/])")  # C.A. 140/2026, P.A. 20/27
+
+
+def es_referencia_licitatoria(referencia):
+    """True si la Referencia tiene forma de proceso licitatorio: numero de
+    proceso de BAC/COMPR.AR (423-4330-CME26) o 'tipo numero/año' (C.A.
+    140/2026, P.A. 20/2027, LIC. PRIV. 58/2027). Una fecha (10/12/2026) no."""
+    ref = (referencia or "").upper().strip()
+    if not ref:
+        return False
+    return bool(_RE_PROCESO_LARGO.search(ref) or _RE_NUMERO_ANIO.search(ref))
+
+
 def _clave_ref(texto):
     """'P.A. 20/2027' y 'PA 20-2027' -> 'PA202027': solo letras y numeros."""
     return re.sub(r"[^A-Z0-9]", "", (texto or "").upper())
@@ -543,23 +560,30 @@ def vincular_referencia(referencia, indice):
 
 def sincronizar_participaciones(conn, cotizaciones):
     """Carga las cotizaciones de Oppen (dicts con SerNr, TransDate, CustCode,
-    CustName, RefStr, Status, Total, Currency, AcceptedDate) y las vincula con
-    los procesos del radar. Solo escribe lo que cambio (cuota de Turso) y
+    CustName, RefStr, Status, Total, Currency, AcceptedDate) cuya Referencia
+    es un proceso licitatorio (ver es_referencia_licitatoria), y las vincula
+    con los procesos del radar. Las demas se ignoran, y se borran las que ya
+    no corresponden (cotizacion que dejo de ser licitatoria o de estar
+    vigente en Oppen). Solo escribe lo que cambio (cuota de Turso) y
     reintenta vincular las que quedaron sin proceso. Devuelve
-    (n_cotizaciones, n_vinculadas, n_escritas)."""
+    (n_licitatorias, n_vinculadas, n_escritas, n_descartadas)."""
     cotizaciones = list(cotizaciones)
     indice = _indice_procesos(conn)
     actuales = {
         r["oppen_ser_nr"]: r
         for r in conn.execute("SELECT * FROM participaciones").fetchall()
     }
-    escritas = 0
-    vinculadas = 0
+    escritas = vinculadas = descartadas = 0
+    validas = set()
     for c in cotizaciones:
         ser = c.get("SerNr")
         if ser is None:
             continue
         lic_id = vincular_referencia(c.get("RefStr"), indice)
+        if not (lic_id or es_referencia_licitatoria(c.get("RefStr"))):
+            descartadas += 1
+            continue
+        validas.add(ser)
         vinculadas += 1 if lic_id else 0
         nuevo = (
             c.get("TransDate"), c.get("CustCode"), c.get("CustName"), c.get("RefStr"),
@@ -586,8 +610,12 @@ def sincronizar_participaciones(conn, cotizaciones):
             (ser,) + nuevo,
         )
         escritas += 1
+    if cotizaciones:
+        sobrantes = [(ser,) for ser in actuales if ser not in validas]
+        if sobrantes:
+            conn.executemany("DELETE FROM participaciones WHERE oppen_ser_nr = ?", sobrantes)
     conn.commit()
-    return len(cotizaciones), vinculadas, escritas
+    return len(validas), vinculadas, escritas, descartadas
 
 
 def revincular_participaciones(conn):

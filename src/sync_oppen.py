@@ -33,7 +33,9 @@ def _informe_vinculo(datos):
     indice = db._indice_procesos(conn)
     fuente_de = {r["id"]: r["fuente"] for r in conn.execute("SELECT id, fuente FROM licitaciones").fetchall()}
     conn.close()
-    por_fuente, sin_ref, sin_vinculo = Counter(), 0, Counter()
+    por_fuente, sin_ref = Counter(), 0
+    licit_sin_proceso, no_licit = Counter(), Counter()
+    ars = Counter()
     for c in datos:
         ref = (c.get("RefStr") or "").strip()
         if not ref:
@@ -42,18 +44,23 @@ def _informe_vinculo(datos):
         lic = db.vincular_referencia(ref, indice)
         if lic:
             por_fuente[fuente_de.get(lic, "?")] += 1
+        elif db.es_referencia_licitatoria(ref):
+            licit_sin_proceso[ref.upper()] += 1
         else:
-            sin_vinculo[ref.upper()] += 1
-    n_vinc = sum(por_fuente.values())
-    print(f"Vinculables con un proceso del radar: {n_vinc} de {len(datos)}")
-    print("  por fuente:", dict(por_fuente.most_common()))
-    print(f"  sin referencia: {sin_ref} | con referencia pero sin proceso en el radar: {sum(sin_vinculo.values())}")
-    print("  ejemplos sin vincular:", [r for r, _ in sin_vinculo.most_common(12)])
-    ars = Counter()
-    for c in datos:
+            no_licit[ref.upper()] += 1
+            continue
         if (c.get("Currency") or "ARS") == "ARS":
             ars[db.ESTADOS_COTIZACION.get(c["Status"], c["Status"])] += c.get("Total") or 0
-    print("  importe ARS por estado:", {k: round(v) for k, v in ars.items()})
+    n_vinc = sum(por_fuente.values())
+    n_lic = n_vinc + sum(licit_sin_proceso.values())
+    print(f"Cotizaciones con Referencia licitatoria (cuentan): {n_lic} de {len(datos)}")
+    print(f"  vinculadas con un proceso del radar: {n_vinc}  por fuente: {dict(por_fuente.most_common())}")
+    print(f"  licitatorias que todavia no estan en el radar: {sum(licit_sin_proceso.values())}"
+          f"  ej: {[r for r, _ in licit_sin_proceso.most_common(8)]}")
+    print(f"Excluidas: {sin_ref} sin Referencia + {sum(no_licit.values())} con Referencia que no es un proceso")
+    print(f"  ejemplos excluidos: {[r for r, _ in no_licit.most_common(15)]}")
+    print("Importe ARS por estado (solo licitatorias, lo que muestra la torta):",
+          {k: round(v) for k, v in ars.items()})
 
 
 def run(archivo=None, revincular=False, api=False, probar=False):
@@ -78,8 +85,9 @@ def run(archivo=None, revincular=False, api=False, probar=False):
             with open(archivo, encoding="utf-8") as f:
                 datos = json.load(f)
         cotizaciones = [c for c in datos if c.get("Status") in ESTADOS_PARTICIPACION]
-        n, vinculadas, escritas = db.sincronizar_participaciones(conn, cotizaciones)
-        print(f"{n} cotizaciones ({len(datos) - n} descartadas por borrador/otro estado): "
+        n, vinculadas, escritas, descartadas = db.sincronizar_participaciones(conn, cotizaciones)
+        print(f"{n} cotizaciones con Referencia licitatoria ({descartadas} descartadas por no serlo, "
+              f"{len(datos) - len(cotizaciones)} por borrador/otro estado): "
               f"{vinculadas} vinculadas con un proceso del radar, {escritas} escritas")
     if revincular or archivo or api:
         print(f"{db.revincular_participaciones(conn)} vinculadas ahora a procesos ingestados despues")
