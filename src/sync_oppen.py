@@ -41,7 +41,7 @@ def _informe_vinculo(datos):
         if not ref:
             sin_ref += 1
             continue
-        lic = db.vincular_referencia(ref, indice)
+        lic = db.vincular_referencia(ref, indice, c.get("CustName"), c.get("TransDate"))
         if lic:
             por_fuente[fuente_de.get(lic, "?")] += 1
         elif db.es_referencia_licitatoria(ref):

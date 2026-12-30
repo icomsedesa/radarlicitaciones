@@ -7,7 +7,8 @@ Al ingresar acepta como notificadas las notificaciones que bloquean el
 acceso (autorizado por el titular) y las imprime.
 
 Uso:
-    python -m src.explorar_oc comprar_ar
+    python -m src.explorar_oc comprar_ar        # escritorio y menus
+    python -m src.explorar_oc comprar_ar_oc     # "Mis documentos contractuales" (lo adjudicado)
     python -m src.explorar_oc bac
 
 Despues revisar data/explorar/oc_*.png / .html (o pasarselos a Claude).
@@ -65,6 +66,34 @@ def comprar_ar():
             browser.close()
 
 
+RE_DOC = re.compile(r"\d+(?:/\d+)?-\d+-[A-Z]{2,4}\d{2}")
+
+
+def comprar_ar_oc():
+    """Entra a "Mis documentos contractuales" (documentos generados en los
+    procesos donde fuimos adjudicados), vuelca el listado y abre el primer
+    documento para ver el detalle por renglon."""
+    usuario, password = obtener_credencial("comprar_ar")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless="--visible" not in sys.argv)
+        page = browser.new_page()
+        page.set_default_timeout(45000)
+        try:
+            login_comprar_ar(page, usuario, password)
+            page.click("#ctl00_CPH1_lnkMisDocumentosContractuales", force=True)
+            page.wait_for_load_state("networkidle")
+            volcar_debug(page, "oc_comprar_ar_docs_1_listado")
+            enlaces = [limpiar(a.inner_text()) for a in page.locator("a").all()]
+            docs = [t for t in enlaces if RE_DOC.fullmatch(t)]
+            print(f"Documentos listados en esta pagina: {len(docs)}; primeros: {docs[:5]}")
+            if docs:
+                page.get_by_role("link", name=docs[0], exact=True).first.click(force=True)
+                page.wait_for_load_state("networkidle")
+                volcar_debug(page, "oc_comprar_ar_docs_2_detalle")
+        finally:
+            browser.close()
+
+
 def bac():
     usuario, password = obtener_credencial("bac")
     with sync_playwright() as p:
@@ -90,6 +119,8 @@ if __name__ == "__main__":
     portal = sys.argv[1] if len(sys.argv) > 1 else ""
     if portal == "comprar_ar":
         comprar_ar()
+    elif portal == "comprar_ar_oc":
+        comprar_ar_oc()
     elif portal == "bac":
         bac()
     else:

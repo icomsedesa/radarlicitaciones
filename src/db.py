@@ -525,27 +525,94 @@ def _clave_ref(texto):
     return re.sub(r"[^A-Z0-9]", "", (texto or "").upper())
 
 
+def _sin_tildes(texto):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", (texto or "").upper()) if unicodedata.category(c) != "Mn")
+
+
+_RE_PAMI_NUM = re.compile(r"^(\d+)/(\d{2,4})(?:-\d+)?$")  # 140/2026 | 140/26-664029
+
+
 def _indice_procesos(conn):
-    """{numero_proceso en mayusculas: licitacion_id} y {clave normalizada: id}.
+    """(exacto, normal, pami):
+      exacto  {numero_proceso en mayusculas: licitacion_id}
+      normal  {clave normalizada: id}
+      pami    {(numero, año de 2 cifras): [{id, fuente, titulo, apertura}]}
     Si un mismo numero existe en varias fuentes se prefiere BAC / COMPR.AR."""
     prioridad = {"bac": 0, "comprar_ar": 1}
-    exacto, normal = {}, {}
-    filas = conn.execute("SELECT id, fuente, numero_proceso FROM licitaciones").fetchall()
+    exacto, normal, pami = {}, {}, {}
+    filas = conn.execute("SELECT id, fuente, numero_proceso, titulo, fecha_apertura FROM licitaciones").fetchall()
     for r in sorted(filas, key=lambda r: prioridad.get(r["fuente"], 9)):
         num = (r["numero_proceso"] or "").strip().upper()
         if not num:
             continue
         exacto.setdefault(num, r["id"])
         normal.setdefault(_clave_ref(num), r["id"])
-    return exacto, normal
+        if (r["fuente"] or "").startswith("pami"):
+            m = _RE_PAMI_NUM.match(num)
+            if m:
+                pami.setdefault((int(m.group(1)), int(m.group(2)[-2:])), []).append({
+                    "id": r["id"], "fuente": r["fuente"], "titulo": _sin_tildes(r["titulo"]),
+                    "apertura": (r["fecha_apertura"] or "")[:10],
+                })
+    return exacto, normal, pami
 
 
-def vincular_referencia(referencia, indice):
+# Tipo de procedimiento que figura en la Referencia ("C.A. 140/2026") ->
+# texto que aparece en el titulo del proceso de PAMI ("Compulsa Abreviada 140/26").
+_TIPOS_PAMI = (
+    (("LICPRIV", "LPRIV", "LPR", "LP RIV"), "LICITACION PRIVADA"),
+    (("LICPUB", "LPUB", "LPU", "LP"), "LICITACION PUBLICA"),
+    (("CAM", "CA", "COMPULSA"), "COMPULSA ABREVIADA"),
+    (("CDI", "CD"), "CONTRATACION DIRECTA"),
+)
+
+
+def _tipo_pami(ref):
+    letras = re.sub(r"[^A-Z]", "", _sin_tildes(re.split(r"\d", ref, 1)[0]))
+    for prefijos, titulo in _TIPOS_PAMI:
+        if any(letras.startswith(p) for p in prefijos):
+            return titulo
+    return None
+
+
+def _dias(desde, hasta):
+    from datetime import date
+    try:
+        return (date.fromisoformat(hasta) - date.fromisoformat(desde)).days
+    except ValueError:
+        return None
+
+
+def _vincular_pami(referencia, cliente, fecha, indice_pami):
+    """Vinculo de cotizaciones a PAMI. El radar guarda '140/26-664029' con el
+    tipo en el titulo, y un mismo numero se repite entre UGL, asi que se
+    exige un candidato UNICO tras filtrar por tipo y por fecha (la apertura
+    queda entre 15 dias antes y 120 despues de la cotizacion). Ambiguo -> None."""
+    cli = _sin_tildes(cliente)
+    if not ("PAMI" in cli or "SERVICIOS SOCIALES PARA JUBILADOS" in cli or "INSSJP" in cli):
+        return None
+    m = _RE_NUMERO_ANIO.search((referencia or "").upper())
+    if not m:
+        return None
+    numero, anio = re.match(r"\s*(\d+)\s*/\s*(\d+)", m.group(0)).groups()
+    candidatos = indice_pami.get((int(numero), int(anio[-2:])), [])
+    tipo = _tipo_pami(referencia.upper())
+    if tipo:
+        candidatos = [c for c in candidatos if tipo in c["titulo"]]
+    if fecha:
+        candidatos = [c for c in candidatos
+                      if c["apertura"] and -15 <= (_dias(fecha[:10], c["apertura"]) or -999) <= 120]
+    return candidatos[0]["id"] if len(candidatos) == 1 else None
+
+
+def vincular_referencia(referencia, indice, cliente=None, fecha=None):
     """licitacion_id del proceso al que apunta la Referencia de la cotizacion,
     o None. Primero busca un numero con forma de proceso de BAC/COMPR.AR
-    (p.ej. 423-4330-CME26) y despues compara la referencia entera
-    normalizada (PAMI, PBAC, municipios usan formatos libres)."""
-    exacto, normal = indice
+    (p.ej. 423-4330-CME26); despues, para clientes PAMI, por numero/año/tipo
+    (ver _vincular_pami); y por ultimo compara la referencia entera
+    normalizada."""
+    exacto, normal, pami = indice
     ref = (referencia or "").strip().upper()
     if not ref:
         return None
@@ -554,6 +621,9 @@ def vincular_referencia(referencia, indice):
         return exacto[m.group(1)]
     if ref in exacto:
         return exacto[ref]
+    de_pami = _vincular_pami(ref, cliente, fecha, pami)
+    if de_pami:
+        return de_pami
     clave = _clave_ref(ref)
     return normal.get(clave) if len(clave) >= 6 else None
 
@@ -579,7 +649,7 @@ def sincronizar_participaciones(conn, cotizaciones):
         ser = c.get("SerNr")
         if ser is None:
             continue
-        lic_id = vincular_referencia(c.get("RefStr"), indice)
+        lic_id = vincular_referencia(c.get("RefStr"), indice, c.get("CustName"), c.get("TransDate"))
         if not (lic_id or es_referencia_licitatoria(c.get("RefStr"))):
             descartadas += 1
             continue
@@ -622,14 +692,14 @@ def revincular_participaciones(conn):
     """Vuelve a intentar vincular las cotizaciones sin proceso (porque el
     proceso se ingesto despues de la cotizacion). Devuelve cuantas vinculo."""
     pendientes = conn.execute(
-        "SELECT oppen_ser_nr, referencia FROM participaciones WHERE licitacion_id IS NULL"
+        "SELECT oppen_ser_nr, referencia, cliente, fecha FROM participaciones WHERE licitacion_id IS NULL"
     ).fetchall()
     if not pendientes:
         return 0
     indice = _indice_procesos(conn)
     n = 0
     for r in pendientes:
-        lic_id = vincular_referencia(r["referencia"], indice)
+        lic_id = vincular_referencia(r["referencia"], indice, r["cliente"], r["fecha"])
         if lic_id:
             conn.execute("UPDATE participaciones SET licitacion_id=? WHERE oppen_ser_nr=?",
                          (lic_id, r["oppen_ser_nr"]))
