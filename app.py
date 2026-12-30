@@ -10,7 +10,7 @@ from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 
-from src import db, secrets_store
+from src import db, db_turso, secrets_store
 
 load_dotenv()
 
@@ -779,27 +779,47 @@ def api_fuentes():
     return _por_fuente_actual()
 
 
+MSJ_SOLO_LECTURA = (
+    "La base de datos está en modo solo lectura (se agotó la cuota de escrituras de Turso; "
+    "se renueva el 1 de enero). Probá de nuevo cuando se renueve."
+)
+
+
+def _error_escritura(e):
+    """Respuesta clara cuando una escritura falla (en vez de un error 500)."""
+    mensaje = MSJ_SOLO_LECTURA if db_turso.ESCRITURAS_BLOQUEADAS else f"No se pudo guardar: {str(e)[:150]}"
+    return {"error": mensaje}, 503
+
+
 @app.route("/api/palabras", methods=["GET", "POST"])
 def api_palabras():
     """Palabras clave compartidas -- reemplaza el localStorage por PC/usuario
     (panel colaborativo: todos ven la misma lista, la agregue quien la agregue)."""
     conn = db.get_connection()
-    if request.method == "POST":
-        palabra = (request.get_json(silent=True) or {}).get("palabra", "").strip()
-        if palabra:
-            db.agregar_palabra_clave(conn, palabra)
-    palabras = db.listar_palabras_clave(conn)
-    conn.close()
-    return {"palabras": palabras}
+    try:
+        if request.method == "POST":
+            palabra = (request.get_json(silent=True) or {}).get("palabra", "").strip()
+            if palabra:
+                try:
+                    db.agregar_palabra_clave(conn, palabra)
+                except Exception as e:
+                    return _error_escritura(e)
+        return {"palabras": db.listar_palabras_clave(conn)}
+    finally:
+        conn.close()
 
 
 @app.route("/api/palabras/<path:palabra>", methods=["DELETE"])
 def api_palabras_eliminar(palabra):
     conn = db.get_connection()
-    db.eliminar_palabra_clave(conn, palabra)
-    palabras = db.listar_palabras_clave(conn)
-    conn.close()
-    return {"palabras": palabras}
+    try:
+        try:
+            db.eliminar_palabra_clave(conn, palabra)
+        except Exception as e:
+            return _error_escritura(e)
+        return {"palabras": db.listar_palabras_clave(conn)}
+    finally:
+        conn.close()
 
 
 @app.route("/licitacion/<int:licitacion_id>")
@@ -884,15 +904,18 @@ def configuracion():
     if request.method == "POST":
         accion = request.form.get("accion")
         portal = request.form.get("portal")
-        if accion == "guardar":
-            usuario = request.form.get("usuario", "").strip()
-            password = request.form.get("password", "")
-            if usuario and password:
-                db.guardar_credencial(conn, portal, usuario, secrets_store.encrypt(password))
-                flash(f"Credencial de {portal} guardada.")
-        elif accion == "eliminar":
-            db.eliminar_credencial(conn, portal)
-            flash(f"Credencial de {portal} eliminada.")
+        try:
+            if accion == "guardar":
+                usuario = request.form.get("usuario", "").strip()
+                password = request.form.get("password", "")
+                if usuario and password:
+                    db.guardar_credencial(conn, portal, usuario, secrets_store.encrypt(password))
+                    flash(f"Credencial de {portal} guardada.")
+            elif accion == "eliminar":
+                db.eliminar_credencial(conn, portal)
+                flash(f"Credencial de {portal} eliminada.")
+        except Exception as e:
+            flash(_error_escritura(e)[0]["error"])
 
     guardadas = {r["portal"]: r for r in db.listar_credenciales(conn)}
     conn.close()

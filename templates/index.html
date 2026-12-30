@@ -600,7 +600,7 @@
       body: JSON.stringify({palabra}),
     })
       .then(r => r.json())
-      .then(data => { kwPalabras = data.palabras || []; kwPintar(); })
+      .then(data => { if (data.error) { alert(data.error); return; } kwPalabras = data.palabras || []; kwPintar(); })
       .catch(() => {});
   }
 
@@ -614,7 +614,7 @@
     if (removeBtn) {
       fetch('/api/palabras/' + encodeURIComponent(chip.dataset.word), {method: 'DELETE'})
         .then(r => r.json())
-        .then(data => { kwPalabras = data.palabras || []; kwPintar(); })
+        .then(data => { if (data.error) { alert(data.error); return; } kwPalabras = data.palabras || []; kwPintar(); })
         .catch(() => {});
       return;
     }

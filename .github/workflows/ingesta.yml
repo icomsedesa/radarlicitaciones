@@ -61,6 +61,16 @@ jobs:
         if: always()
         run: python -m src.cargar_bac_oc
 
+      - name: Ordenes de compra adjudicadas en COMPR.AR (requiere la credencial)
+        # Entra a "Mis documentos contractuales" con la cuenta de proveedor
+        # y carga total y detalle por renglon. Necesita el secreto
+        # SECRETS_ENCRYPTION_KEY (el mismo de la app) para descifrar la
+        # credencial guardada en Configuracion; sin el, se omite.
+        if: always()
+        env:
+          SECRETS_ENCRYPTION_KEY: ${{ secrets.SECRETS_ENCRYPTION_KEY }}
+        run: python -m src.cargar_oc_comprar_ar
+
       - name: Renglones y texto de los procesos vigentes (BAC y COMPR.AR)
         # Lee el detalle de cada proceso vigente nuevo, carga sus renglones y
         # busca las palabras clave en el texto. Reemplaza a backfill_items.

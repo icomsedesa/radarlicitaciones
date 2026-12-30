@@ -221,3 +221,15 @@ nuestra cotización.
 - Probar sin escribir en la base: `python -m src.sync_oppen --api --probar`
   (con `OPPEN_USUARIO` y `OPPEN_CLAVE` en el `.env` local).
 - La API admite 60 pedidos por minuto; una carga completa usa unos 6.
+
+## Órdenes de compra adjudicadas (lo ganado)
+
+- **BAC**: `python -m src.cargar_bac_oc` lee las OC públicas (sin login) de los
+  procesos en los que participamos (últimos 30 días del portal).
+- **COMPR.AR**: `python -m src.cargar_oc_comprar_ar` entra a "Mis documentos
+  contractuales" con la cuenta de proveedor y carga cada OC nueva. Necesita la
+  credencial guardada en Configuración y el secreto `SECRETS_ENCRYPTION_KEY`
+  (el mismo de la app) en el environment `radar`; sin él se omite.
+- Ambas guardan total y detalle por renglón (`ordenes_compra`, `oc_renglones`),
+  visibles en la ficha del proceso. Se marca "somos nosotros" por CUIT
+  (`MIS_CUITS`, por defecto el de SEDESA S.A.).
