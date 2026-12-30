@@ -1,5 +1,6 @@
 """Buscador simple (PoC) sobre la base normalizada. Ejecutar: python app.py"""
 import base64
+import math
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -617,9 +618,74 @@ def index():
     return render_template("index.html", **ctx)
 
 
+# Torta de Inicio: lo cotizado (Oppen) segun como termino. (clave, nombre,
+# estados de la cotizacion, color) -- los colores son las 3 primeras posiciones
+# de la paleta categorica validada (azul / aqua / naranja).
+TORTA_PARTES = [
+    ("ganado", "Ganado", (2,), "var(--viz-1)"),
+    ("en_curso", "En curso", (5, 1), "var(--viz-2)"),
+    ("no_ganado", "No ganado", (3, 4), "var(--viz-3)"),
+]
+
+
+def _sector_svg(cx, cy, r, a0, a1):
+    x0, y0 = cx + r * math.sin(a0), cy - r * math.cos(a0)
+    x1, y1 = cx + r * math.sin(a1), cy - r * math.cos(a1)
+    grande = 1 if (a1 - a0) > math.pi else 0
+    return f"M{cx},{cy} L{x0:.2f},{y0:.2f} A{r},{r} 0 {grande} 1 {x1:.2f},{y1:.2f} Z"
+
+
+def _torta_cotizado(conn):
+    """Datos de la torta "ganado vs cotizado" de Inicio (por importe o por
+    cantidad de cotizaciones, de un anio o de todos)."""
+    anios_hoy = str(datetime.now().year)
+    anio = request.args.get("anio", anios_hoy)
+    anio = None if anio == "todos" else anio
+    medida = "cantidad" if request.args.get("medida") == "cantidad" else "importe"
+    r = db.resumen_participaciones(conn, anio)
+    campo = "n" if medida == "cantidad" else "monto"
+
+    partes = []
+    for clave, nombre, estados, color in TORTA_PARTES:
+        n = sum(r["por_estado"].get(e, {}).get("n", 0) for e in estados)
+        monto = sum(r["por_estado"].get(e, {}).get("monto", 0.0) for e in estados)
+        partes.append({"clave": clave, "nombre": nombre, "color": color,
+                       "n": n, "monto": monto, "valor": n if medida == "cantidad" else monto})
+    total_valor = sum(p["valor"] for p in partes)
+    total_n = sum(p["n"] for p in partes)
+    total_monto = sum(p["monto"] for p in partes)
+
+    angulo = 0.0
+    visibles = [p for p in partes if p["valor"] > 0]
+    for p in partes:
+        p["pct"] = (p["valor"] / total_valor * 100) if total_valor else 0.0
+        p["path"] = None
+        p["circulo"] = False
+    for p in visibles:
+        if len(visibles) == 1:
+            p["circulo"] = True
+            continue
+        siguiente = angulo + 2 * math.pi * p["valor"] / total_valor
+        p["path"] = _sector_svg(100, 100, 96, angulo, siguiente)
+        angulo = siguiente
+
+    anios = r["anios"]
+    if anios_hoy not in anios:
+        anios = [anios_hoy] + anios
+    return dict(
+        partes=partes, total_n=total_n, total_monto=total_monto, medida=medida,
+        anio=anio or "todos", anios=anios, hay_datos=total_n > 0, otras_monedas=r["otras_monedas"],
+        oc_nuestras=r["oc_nuestras"], hay_participaciones=db.tiene_participaciones(conn),
+    )
+
+
 @app.route("/inicio")
 def inicio():
     conn = db.get_connection()
+    try:
+        torta = _torta_cotizado(conn)
+    except Exception:
+        torta = None  # accesorio: nunca debe romper Inicio
 
     total_vigentes = conn.execute(
         f"""
@@ -675,6 +741,7 @@ def inicio():
         por_fuente_vigentes=por_fuente_vigentes,
         por_urgencia=por_urgencia,
         jurisdicciones=JURISDICCIONES,
+        torta=torta,
     )
 
 

@@ -610,6 +610,49 @@ def revincular_participaciones(conn):
     return n
 
 
+def resumen_participaciones(conn, anio=None):
+    """Cotizado por estado (solo ARS; el resto se informa aparte) y adjudicado
+    por orden de compra a IcomSalud. Devuelve un dict con:
+      por_estado   {estado: {"n": cotizaciones, "monto": suma}}
+      otras_monedas  cotizaciones en otra moneda (excluidas de los montos)
+      anios        anios con cotizaciones (para el selector)
+      oc_nuestras  {"n": procesos, "monto": suma} de OC adjudicadas a nuestros CUIT"""
+    resultado = {"por_estado": {}, "otras_monedas": 0, "anios": [], "oc_nuestras": {"n": 0, "monto": 0.0}}
+    try:
+        resultado["anios"] = [r["a"] for r in conn.execute(
+            "SELECT DISTINCT substr(fecha, 1, 4) a FROM participaciones WHERE fecha IS NOT NULL ORDER BY a DESC"
+        ).fetchall() if r["a"]]
+        filtro, params = "", {}
+        if anio:
+            filtro, params = "AND substr(fecha, 1, 4) = :anio", {"anio": str(anio)}
+        for r in conn.execute(
+            f"""SELECT estado, COALESCE(moneda, 'ARS') moneda, COUNT(*) n, SUM(total) monto
+                FROM participaciones WHERE 1=1 {filtro} GROUP BY estado, COALESCE(moneda, 'ARS')""",
+            params,
+        ).fetchall():
+            if r["moneda"] != "ARS":
+                resultado["otras_monedas"] += r["n"]
+                continue
+            d = resultado["por_estado"].setdefault(r["estado"], {"n": 0, "monto": 0.0})
+            d["n"] += r["n"]
+            d["monto"] += r["monto"] or 0.0
+    except Exception:
+        return resultado
+    try:
+        procesos = set()
+        for r in conn.execute("SELECT licitacion_id, cuit, importe_total, moneda, fecha FROM ordenes_compra").fetchall():
+            if not es_nuestro_cuit(r["cuit"]) or (r["moneda"] or "ARS") != "ARS":
+                continue
+            if anio and (r["fecha"] or "")[-4:] != str(anio):
+                continue
+            procesos.add(r["licitacion_id"])
+            resultado["oc_nuestras"]["monto"] += r["importe_total"] or 0.0
+        resultado["oc_nuestras"]["n"] = len(procesos)
+    except Exception:
+        pass
+    return resultado
+
+
 def tiene_participaciones(conn):
     """True si ya se cargaron cotizaciones de Oppen (la tabla existe y no
     esta vacia). Mientras no, no se filtra nada por 'participamos'."""

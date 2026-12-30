@@ -22,6 +22,9 @@
     --sem-amber:#B8860B; --sem-amber-soft:#F3E7C6;
     --sem-green:#4E8F1C; --sem-green-soft:#E2EFD5;
 
+    /* torta ganado/cotizado: 3 primeras posiciones de la paleta categorica validada */
+    --viz-1:#2a78d6; --viz-2:#1baf7a; --viz-3:#eb6834;
+
     --shadow:0 1px 2px rgba(10,30,25,.06), 0 6px 18px -10px rgba(10,30,25,.18);
   }
   *{box-sizing:border-box;}
@@ -74,6 +77,25 @@
   .kw-bar-fill{background:var(--brand-teal);height:100%;border-radius:999px;min-width:4px;transition:width .3s ease;}
   .kw-bar-value{font-family:ui-monospace,monospace;font-size:12.5px;font-weight:700;color:var(--text);text-align:right;}
   .kw-empty{color:var(--text-muted);font-size:13px;font-style:italic;}
+
+  .torta-head{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;justify-content:space-between;margin-bottom:14px;}
+  .torta-head h2{margin:0;}
+  .torta-ctl{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;}
+  .seg{display:inline-flex;border:1.5px solid var(--border);border-radius:10px;overflow:hidden;}
+  .seg a{padding:6px 12px;font-size:12.5px;font-weight:600;text-decoration:none;color:var(--text-muted);}
+  .seg a + a{border-left:1.5px solid var(--border);}
+  .seg a:hover{background:var(--surface-2);}
+  .seg a.active{background:var(--brand-teal);color:#fff;}
+  .torta-body{display:grid;grid-template-columns:220px 1fr;gap:28px;align-items:center;}
+  @media (max-width:700px){ .torta-body{grid-template-columns:1fr;justify-items:center;} }
+  .torta-svg{width:200px;height:200px;}
+  .torta-svg path,.torta-svg circle{stroke:var(--surface);stroke-width:2;}
+  .torta-svg path:hover,.torta-svg circle:hover{opacity:.85;}
+  .torta-tabla{width:100%;}
+  .torta-tabla .sw{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:8px;vertical-align:-1px;}
+  .torta-tabla td.num,.torta-tabla th.num{text-align:right;}
+  .torta-nota{font-size:12.5px;color:var(--text-muted);margin:12px 0 0;}
+  .torta-nota b{color:var(--text);}
 </style>
 </head>
 <body>
@@ -123,6 +145,61 @@
       </div>
     </div>
   </div>
+
+  {% if torta %}
+  <div class="card" style="margin-bottom:18px;">
+    <div class="torta-head">
+      <h2>Ganado vs cotizado</h2>
+      <div class="torta-ctl">
+        <div class="seg" aria-label="Año">
+          {% for a in torta.anios %}<a class="{{ 'active' if torta.anio == a else '' }}" href="{{ url_with(anio=a) }}">{{ a }}</a>{% endfor %}
+          <a class="{{ 'active' if torta.anio == 'todos' else '' }}" href="{{ url_with(anio='todos') }}">Todos</a>
+        </div>
+        <div class="seg" aria-label="Medida">
+          <a class="{{ 'active' if torta.medida == 'importe' else '' }}" href="{{ url_with(medida=None) }}">Importe</a>
+          <a class="{{ 'active' if torta.medida == 'cantidad' else '' }}" href="{{ url_with(medida='cantidad') }}">Cantidad</a>
+        </div>
+      </div>
+    </div>
+
+    {% if torta.hay_datos %}
+    <div class="torta-body">
+      <svg class="torta-svg" viewBox="0 0 200 200" role="img"
+           aria-label="Torta de lo cotizado: {% for p in torta.partes %}{{ p.nombre }} {{ '%.0f'|format(p.pct) }}%{{ ', ' if not loop.last }}{% endfor %}">
+        {% for p in torta.partes %}
+          {% if p.circulo %}<circle cx="100" cy="100" r="96" fill="{{ p.color }}"><title>{{ p.nombre }}: 100%</title></circle>
+          {% elif p.path %}<path d="{{ p.path }}" fill="{{ p.color }}"><title>{{ p.nombre }}: {{ '%.1f'|format(p.pct) }}% · {{ p.n }} cotizaciones · ${{ '{:,.0f}'.format(p.monto) }}</title></path>{% endif %}
+        {% endfor %}
+      </svg>
+      <div>
+        <table class="torta-tabla">
+          <thead><tr><th>Resultado</th><th class="num">Cotizaciones</th><th class="num">Importe (ARS)</th><th class="num">%</th></tr></thead>
+          <tbody>
+            {% for p in torta.partes %}
+            <tr>
+              <td><span class="sw" style="background:{{ p.color }}"></span>{{ p.nombre }}</td>
+              <td class="num">{{ p.n }}</td>
+              <td class="num">${{ '{:,.0f}'.format(p.monto) }}</td>
+              <td class="num">{{ '%.1f'|format(p.pct) }}%</td>
+            </tr>
+            {% endfor %}
+            <tr><td><b>Cotizado</b></td><td class="num">{{ torta.total_n }}</td><td class="num">${{ '{:,.0f}'.format(torta.total_monto) }}</td><td class="num">100%</td></tr>
+          </tbody>
+        </table>
+        <p class="torta-nota">
+          <b>Ganado</b>: cotizaciones aceptadas · <b>En curso</b>: enviadas o en negociación · <b>No ganado</b>: rechazadas o vencidas (estado de la cotización en Oppen, clientes del grupo PU).
+          {% if torta.oc_nuestras.n %}<br>Según las órdenes de compra, nos adjudicaron <b>{{ torta.oc_nuestras.n }}</b> proceso{{ 's' if torta.oc_nuestras.n != 1 }} por <b>${{ '{:,.0f}'.format(torta.oc_nuestras.monto) }}</b>.{% endif %}
+          {% if torta.otras_monedas %}<br>{{ torta.otras_monedas }} cotizaci{{ 'ones' if torta.otras_monedas != 1 else 'ón' }} en otra moneda no se incluye{{ 'n' if torta.otras_monedas != 1 }}.{% endif %}
+        </p>
+      </div>
+    </div>
+    {% else %}
+    <div class="kw-empty">
+      {% if torta.hay_participaciones %}No hay cotizaciones en este período.{% else %}Todavía no hay cotizaciones de Oppen cargadas: aparecen cuando se configura la sincronización con Oppen.{% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
 
   <div class="grid-3">
     <div class="card">
