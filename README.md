@@ -187,3 +187,22 @@ Prueba de concepto (Fase 1-2 del plan, más una primera expansión fuera del alc
 - Cada corrida de `src.ingest` registra en la tabla `estado_fuentes` si cada fuente se pudo actualizar. Si fallo, el buscador muestra un aviso ambar al filtrar por esa fuente (con la ultima fecha correcta y el motivo).
 - `python -m src.ingest --solo <paso>` / `--excluir <paso>` corre o saltea pasos puntuales (por ejemplo `pbac`, `muni_moron`).
 - PBAC no responde a las IP de GitHub Actions, por eso el workflow lo excluye. Mientras tanto corre desde una PC con `scripts/ingesta_pbac_local.ps1` (tarea programada de Windows "Radar - Ingesta PBAC", diaria 07:00). Es una solucion temporal: hay que moverlo a un lugar que no dependa de ninguna PC.
+
+## Alertas por mail
+
+Al final de la ingesta diaria, `python -m src.alertas` manda **un solo mail** a
+`ventas1@icomsalud.com.ar` con los procesos **nuevos y vigentes** que contienen
+alguna palabra clave (en título/descripción/organismo, en el texto del proceso
+o en un renglón). Cada proceso se avisa una sola vez (tabla `avisos_enviados`);
+si el envío falla, se reintenta en la corrida siguiente.
+
+- La primera corrida solo "siembra": marca lo que ya estaba cargado como visto
+  y **no** envía mail (serían cientos de procesos viejos).
+- Probar sin enviar ni marcar nada: `python -m src.alertas --probar`.
+- Secretos del environment `radar` en GitHub (Settings > Environments > radar):
+  - `SMTP_USUARIO`: cuenta que envía (de icomsalud.com.ar).
+  - `SMTP_CLAVE`: **contraseña de aplicación** de esa cuenta (Cuenta de Google >
+    Seguridad > Verificación en 2 pasos > Contraseñas de aplicaciones).
+- Opcionales (variables de entorno): `ALERTA_DESTINO` (varios, separados por
+  coma), `SMTP_SERVIDOR` (por defecto `smtp.gmail.com`), `SMTP_PUERTO` (587) y
+  `APP_URL` para los links del mail.

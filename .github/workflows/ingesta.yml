@@ -56,3 +56,13 @@ jobs:
         # busca las palabras clave en el texto. Reemplaza a backfill_items.
         if: always()
         run: python -m src.detalle_vigentes
+
+      - name: Alertas por mail (procesos nuevos con palabras clave)
+        # Va al final: necesita procesos, renglones y coincidencias ya
+        # cargados. Requiere los secretos SMTP_USUARIO y SMTP_CLAVE del
+        # environment "radar" (ver README). Avisa a ventas1@icomsalud.com.ar.
+        if: always()
+        env:
+          SMTP_USUARIO: ${{ secrets.SMTP_USUARIO }}
+          SMTP_CLAVE: ${{ secrets.SMTP_CLAVE }}
+        run: python -m src.alertas
