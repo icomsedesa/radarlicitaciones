@@ -83,6 +83,24 @@ CREATE TABLE IF NOT EXISTS palabras_clave (
     creado_en TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Donde aparecio cada palabra clave dentro del texto de un proceso (no de
+-- los renglones). Solo se guarda un fragmento corto, nunca el texto entero.
+CREATE TABLE IF NOT EXISTS coincidencias (
+    licitacion_id INTEGER NOT NULL REFERENCES licitaciones(id) ON DELETE CASCADE,
+    palabra TEXT NOT NULL,
+    origen TEXT NOT NULL DEFAULT 'documento',
+    fragmento TEXT,
+    PRIMARY KEY (licitacion_id, palabra, origen)
+);
+
+-- Procesos cuyo detalle (renglones + texto) ya se leyo, y con que lista de
+-- palabras clave: si la lista cambia, se vuelven a revisar.
+CREATE TABLE IF NOT EXISTS detalle_leido (
+    licitacion_id INTEGER PRIMARY KEY REFERENCES licitaciones(id) ON DELETE CASCADE,
+    leido_en TEXT DEFAULT CURRENT_TIMESTAMP,
+    palabras_hash TEXT
+);
+
 -- Resultado de la ultima ingesta por fuente: si fallo, el buscador avisa
 -- al filtrar por esa fuente (los datos mostrados pueden estar viejos).
 CREATE TABLE IF NOT EXISTS estado_fuentes (
@@ -365,6 +383,89 @@ def set_items(conn, fuente, numero_proceso, items, url=None):
         )
     conn.commit()
     return True
+
+
+def procesos_para_detalle(conn, fuente, palabras_hash, limite=150, horizonte_dias=400):
+    """[(licitacion_id, numero_proceso)] de procesos vigentes de `fuente`
+    cuyo detalle falta leer (nunca leido, o leido con otra lista de palabras
+    clave), los de apertura mas cercana primero. COMPR.AR usa ademas
+    `estado='Publicado'` porque su CSV masivo trae fechas placeholder."""
+    if fuente == "comprar_ar":
+        vigente = ("(l.estado = 'Publicado' OR (julianday(l.fecha_apertura) > julianday('now') "
+                   "AND julianday(l.fecha_apertura) < julianday('now') + 180))")
+    else:
+        vigente = (f"(julianday(l.fecha_apertura) > julianday('now') "
+                   f"AND julianday(l.fecha_apertura) < julianday('now') + {int(horizonte_dias)})")
+    rows = conn.execute(
+        f"""
+        SELECT l.id, l.numero_proceso FROM licitaciones l
+        LEFT JOIN detalle_leido d ON d.licitacion_id = l.id
+        WHERE l.fuente = ? AND {vigente}
+          AND (d.licitacion_id IS NULL OR d.palabras_hash IS NOT ?)
+        ORDER BY l.fecha_apertura ASC
+        LIMIT ?
+        """,
+        (fuente, palabras_hash, int(limite)),
+    ).fetchall()
+    return [(r["id"], r["numero_proceso"]) for r in rows]
+
+
+def guardar_detalle(conn, fuente, numero_proceso, licitacion_id, items, coincidencias,
+                    palabras_hash, url=None):
+    """Guarda lo leido del detalle de un proceso: renglones (solo si cambio
+    la cantidad, para no reescribir de mas), coincidencias de palabras clave
+    (solo si cambiaron) y la marca de 'ya leido'. `coincidencias` es una
+    lista [(palabra, fragmento)]."""
+    n_actual = conn.execute(
+        "SELECT COUNT(*) c FROM licitacion_items WHERE licitacion_id=?", (licitacion_id,)
+    ).fetchone()["c"]
+    if items and len(items) != n_actual:
+        set_items(conn, fuente, numero_proceso, items, url=url)
+    elif url:
+        conn.execute("UPDATE licitaciones SET url=? WHERE id=? AND url IS NOT ?", (url, licitacion_id, url))
+
+    previas = {
+        r["palabra"]: r["fragmento"]
+        for r in conn.execute(
+            "SELECT palabra, fragmento FROM coincidencias WHERE licitacion_id=? AND origen='documento'",
+            (licitacion_id,),
+        ).fetchall()
+    }
+    nuevas = dict(coincidencias)
+    if set(previas) != set(nuevas):
+        conn.execute("DELETE FROM coincidencias WHERE licitacion_id=? AND origen='documento'", (licitacion_id,))
+        for palabra, fragmento in nuevas.items():
+            conn.execute(
+                "INSERT INTO coincidencias (licitacion_id, palabra, origen, fragmento) VALUES (?, ?, 'documento', ?)",
+                (licitacion_id, palabra, fragmento),
+            )
+    conn.execute(
+        """
+        INSERT INTO detalle_leido (licitacion_id, palabras_hash) VALUES (?, ?)
+        ON CONFLICT(licitacion_id) DO UPDATE SET palabras_hash=excluded.palabras_hash,
+            leido_en=CURRENT_TIMESTAMP
+        """,
+        (licitacion_id, palabras_hash),
+    )
+    conn.commit()
+
+
+def tiene_coincidencias(conn):
+    """True si la tabla `coincidencias` existe (en una base en solo lectura
+    que todavia no la creo, las consultas no deben referenciarla)."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='coincidencias'"
+    ).fetchone() is not None
+
+
+def get_coincidencias(conn, licitacion_id):
+    try:
+        return conn.execute(
+            "SELECT palabra, origen, fragmento FROM coincidencias WHERE licitacion_id=? ORDER BY palabra",
+            (licitacion_id,),
+        ).fetchall()
+    except Exception:
+        return []
 
 
 def get_items(conn, licitacion_id):

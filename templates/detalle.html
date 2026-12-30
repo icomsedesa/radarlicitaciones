@@ -103,6 +103,20 @@
   <p class="meta" style="margin-top:-18px;margin-bottom:24px;">★ marca la oferta de menor monto, no necesariamente la adjudicataria (la adjudicación también pondera criterios técnicos).</p>
   {% endif %}
 
+  {% if coincidencias %}
+  <h2>Palabras clave encontradas en el proceso</h2>
+  <div class="table-wrap" style="margin-bottom:28px;">
+    <table>
+      <thead><tr><th>Palabra</th><th>Dónde aparece</th></tr></thead>
+      <tbody>
+        {% for c in coincidencias %}
+        <tr><td><b>{{ c.palabra }}</b></td><td>…{{ c.fragmento }}…</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
   <h2>Renglones ({{ items|length }})</h2>
   <div class="table-wrap">
     {% if items %}
@@ -127,7 +141,7 @@
       <div class="empty">
         Sin renglones cargados todavía para esta licitación.
         {% if lic.fuente == 'pbac' %}PBAC no publica renglones en el portal — solo dentro del PDF del pliego.{% endif %}
-        {% if lic.fuente == 'comprar_ar' %}Corré <code>python -m src.backfill_items</code> para traer los renglones de las licitaciones vigentes.{% endif %}
+        {% if lic.fuente in ('comprar_ar', 'bac') %}Se cargan automáticamente en la ingesta diaria de procesos vigentes (<code>python -m src.detalle_vigentes</code>).{% endif %}
       </div>
     {% endif %}
   </div>

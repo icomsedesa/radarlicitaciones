@@ -242,10 +242,19 @@ def _condicion_texto(conn, vista, q, kw_todas, params):
         campos = ("i.descripcion", "i.codigo_item", "base.numero_proceso")
     else:
         campos = ("base.titulo", "base.descripcion", "base.organismo", "base.numero_proceso")
+    # En Documentos tambien cuentan las palabras clave halladas dentro del
+    # texto del proceso (src/detalle_vigentes.py), no solo titulo/descripcion.
+    con_coincidencias = vista != "renglones" and db.tiene_coincidencias(conn)
     partes = []
     for n, termino in enumerate(terminos):
         params[f"t{n}"] = f"%{termino}%"
-        partes.append("(" + " OR ".join(f"{c} LIKE :t{n}" for c in campos) + ")")
+        condiciones = [f"{c} LIKE :t{n}" for c in campos]
+        if con_coincidencias:
+            condiciones.append(
+                f"EXISTS (SELECT 1 FROM coincidencias c WHERE c.licitacion_id = base.id "
+                f"AND c.origen = 'documento' AND c.palabra LIKE :t{n})"
+            )
+        partes.append("(" + " OR ".join(condiciones) + ")")
     return "(" + " OR ".join(partes) + ")"
 
 
@@ -717,8 +726,9 @@ def detalle(licitacion_id):
     lic["faltan"] = _texto_faltante(lic["fecha_apertura"], lic["urgencia"])
     items = db.get_items(conn, licitacion_id)
     ofertas = db.get_ofertas(conn, licitacion_id)
+    coincidencias = db.get_coincidencias(conn, licitacion_id)
     conn.close()
-    return render_template("detalle.html", lic=lic, items=items, ofertas=ofertas)
+    return render_template("detalle.html", lic=lic, items=items, ofertas=ofertas, coincidencias=coincidencias)
 
 
 def _autenticado():

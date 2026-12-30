@@ -51,6 +51,8 @@ jobs:
         if: always()
         run: python -m src.cargar_bac_oc
 
-      - name: Renglones de COMPR.AR vigentes
+      - name: Renglones y texto de los procesos vigentes (BAC y COMPR.AR)
+        # Lee el detalle de cada proceso vigente nuevo, carga sus renglones y
+        # busca las palabras clave en el texto. Reemplaza a backfill_items.
         if: always()
-        run: python -m src.backfill_items
+        run: python -m src.detalle_vigentes

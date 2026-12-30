@@ -51,7 +51,7 @@ def _fetch_with_page(page, numero_proceso: str) -> dict:
     try:
         link.wait_for(state="visible", timeout=20000)
     except Exception:
-        return {"url": None, "items": []}  # sin resultados para este numero de proceso
+        return {"url": None, "items": [], "texto": None}  # sin resultados para este numero de proceso
 
     link.click()
     page.wait_for_selector("text=Detalle de productos o servicios", timeout=20000)
@@ -69,8 +69,14 @@ def _fetch_with_page(page, numero_proceso: str) -> dict:
         if "renglón" in header_text and "cantidad" in header_text:
             target = t
             break
+    texto = page.inner_text("body")
     if target is None:
-        return {"url": url_detalle, "items": []}
+        return {"url": url_detalle, "items": [], "texto": texto}
+    # el texto de los renglones se busca aparte (vista Renglones): aca solo
+    # queda lo que no es renglon, para la busqueda en Documentos
+    texto_renglones = target.inner_text()
+    if texto_renglones:
+        texto = texto.replace(texto_renglones, " ")
 
     items = []
     rows = target.locator("tr")
@@ -92,7 +98,7 @@ def _fetch_with_page(page, numero_proceso: str) -> dict:
                 "clasificacion": tds.nth(1).inner_text().strip(),
             }
         )
-    return {"url": url_detalle, "items": items}
+    return {"url": url_detalle, "items": items, "texto": texto}
 
 
 def fetch_renglones_batch(numeros_proceso: list[str]) -> dict[str, dict]:
@@ -107,7 +113,7 @@ def fetch_renglones_batch(numeros_proceso: list[str]) -> dict[str, dict]:
                 resultados[numero] = _fetch_with_page(page, numero)
             except Exception as e:  # portal caido, timeout, etc. -- no cortar el lote
                 print(f"  ! error en {numero}: {e}")
-                resultados[numero] = {"url": None, "items": []}
+                resultados[numero] = {"url": None, "items": [], "texto": None}
         browser.close()
     return resultados
 
