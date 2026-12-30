@@ -26,7 +26,22 @@ CAMPOS = (
 
 
 class OppenError(RuntimeError):
-    pass
+    def __init__(self, mensaje, status=None):
+        super().__init__(mensaje)
+        self.status = status
+
+
+def _motivo(r) -> str:
+    """Texto de error que devuelve el servidor (campos error/code), sin el
+    cuerpo completo: nunca incluye credenciales ni tokens."""
+    try:
+        d = r.json()
+        partes = [str(d.get(k)) for k in ("error", "code") if d.get(k)]
+        if not partes and d.get("errors"):
+            partes = [str(d["errors"][0].get("message", ""))]
+        return " - ".join(partes)[:200]
+    except Exception:
+        return ""
 
 
 def _base():
@@ -47,7 +62,7 @@ def autenticar(sesion) -> str:
     )
     if r.status_code != 200 or not r.json().get("token"):
         # no se imprime el cuerpo completo: puede traer datos de la cuenta
-        raise OppenError(f"no se pudo autenticar en Oppen (HTTP {r.status_code})")
+        raise OppenError(f"no se pudo autenticar en Oppen (HTTP {r.status_code}) {_motivo(r)}".strip(), r.status_code)
     return r.json()["token"]
 
 
@@ -65,7 +80,7 @@ def _get(sesion, token, ruta, params):
             time.sleep(3 * (intento + 1))
             continue
         if r.status_code != 200:
-            raise OppenError(f"Oppen respondio HTTP {r.status_code} en {ruta}")
+            raise OppenError(f"Oppen respondio HTTP {r.status_code} en {ruta}: {_motivo(r)}".strip(), r.status_code)
         return r.json()
     raise OppenError(f"Oppen no respondio correctamente en {ruta} tras varios intentos")
 
@@ -81,13 +96,25 @@ def clientes_del_grupo(sesion, token, grupo: str = GRUPO_PUBLICOS):
         try:
             datos = _get(sesion, token, "/Customer",
                          {"GroupCode": grupo, "__limit__": 500, "__offset__": offset})
-        except OppenError:
-            return None
+        except OppenError as e:
+            if e.status in (403, 404, 422):  # el registro Customer no esta habilitado en la API
+                return None
+            raise
         registros = datos.get("data") or []
         codigos |= {r.get("Code") for r in registros if r.get("Code")}
         if not datos.get("has_more") or not registros:
             return codigos
         offset += len(registros)
+
+
+def diagnostico() -> None:
+    """Autentica y consulta /my_user_code: sirve para ver si el token es
+    aceptado y para que usuario de Oppen (no imprime el token)."""
+    sesion = requests.Session()
+    token = autenticar(sesion)
+    print("  autenticacion: OK")
+    r = sesion.get(f"{_base()}/my_user_code", headers={"Authorization": f"Bearer {token}"}, timeout=60)
+    print(f"  /my_user_code -> HTTP {r.status_code} {_motivo(r) if r.status_code != 200 else r.text[:80]}")
 
 
 def fetch_cotizaciones(desde: str = "2025-01-01") -> list[dict]:

@@ -25,19 +25,51 @@ from src import db, db_turso
 ESTADOS_PARTICIPACION = tuple(db.ESTADOS_COTIZACION)  # 5, 1, 2, 3, 4 (no 0 = borrador)
 
 
+def _informe_vinculo(datos):
+    """Solo lectura: cuantas cotizaciones se vincularian con procesos del
+    radar, por fuente, y que referencias quedan sin vincular."""
+    from collections import Counter
+    conn = db.get_connection()
+    indice = db._indice_procesos(conn)
+    fuente_de = {r["id"]: r["fuente"] for r in conn.execute("SELECT id, fuente FROM licitaciones").fetchall()}
+    conn.close()
+    por_fuente, sin_ref, sin_vinculo = Counter(), 0, Counter()
+    for c in datos:
+        ref = (c.get("RefStr") or "").strip()
+        if not ref:
+            sin_ref += 1
+            continue
+        lic = db.vincular_referencia(ref, indice)
+        if lic:
+            por_fuente[fuente_de.get(lic, "?")] += 1
+        else:
+            sin_vinculo[ref.upper()] += 1
+    n_vinc = sum(por_fuente.values())
+    print(f"Vinculables con un proceso del radar: {n_vinc} de {len(datos)}")
+    print("  por fuente:", dict(por_fuente.most_common()))
+    print(f"  sin referencia: {sin_ref} | con referencia pero sin proceso en el radar: {sum(sin_vinculo.values())}")
+    print("  ejemplos sin vincular:", [r for r, _ in sin_vinculo.most_common(12)])
+    ars = Counter()
+    for c in datos:
+        if (c.get("Currency") or "ARS") == "ARS":
+            ars[db.ESTADOS_COTIZACION.get(c["Status"], c["Status"])] += c.get("Total") or 0
+    print("  importe ARS por estado:", {k: round(v) for k, v in ars.items()})
+
+
 def run(archivo=None, revincular=False, api=False, probar=False):
     if api:
         from src.connectors import oppen
         if not oppen.credenciales_configuradas():
             print("Oppen omitido: faltan OPPEN_USUARIO y OPPEN_CLAVE (secretos de GitHub / .env).")
             return
+        if probar:
+            oppen.diagnostico()
         datos = oppen.fetch_cotizaciones()
         print(f"{len(datos)} cotizaciones leidas de Oppen")
         if probar:
             from collections import Counter
             print("por estado:", dict(Counter(db.ESTADOS_COTIZACION.get(c["Status"], c["Status"]) for c in datos)))
-            for c in datos[-3:]:
-                print(" ", c["SerNr"], c["TransDate"], c["CustName"], "|", c["RefStr"], "|", c["Status"], c["Total"])
+            _informe_vinculo(datos)
             return
         archivo = None
     conn = db.get_connection()
