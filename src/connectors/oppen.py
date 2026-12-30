@@ -70,11 +70,37 @@ def _get(sesion, token, ruta, params):
     raise OppenError(f"Oppen no respondio correctamente en {ruta} tras varios intentos")
 
 
+GRUPO_PUBLICOS = "PU"
+
+
+def clientes_del_grupo(sesion, token, grupo: str = GRUPO_PUBLICOS):
+    """Codigos de los clientes del grupo `grupo` (PU = publicos), o None si la
+    API todavia no expone el registro Customer (en ese caso no se filtra)."""
+    codigos, offset = set(), 0
+    while True:
+        try:
+            datos = _get(sesion, token, "/Customer",
+                         {"GroupCode": grupo, "__limit__": 500, "__offset__": offset})
+        except OppenError:
+            return None
+        registros = datos.get("data") or []
+        codigos |= {r.get("Code") for r in registros if r.get("Code")}
+        if not datos.get("has_more") or not registros:
+            return codigos
+        offset += len(registros)
+
+
 def fetch_cotizaciones(desde: str = "2025-01-01") -> list[dict]:
     """Cotizaciones validas y NO borrador (Status >= 1) desde `desde`
-    (YYYY-MM-DD), con los campos que usa el radar."""
+    (YYYY-MM-DD), con los campos que usa el radar. Si la API expone el
+    registro Customer, solo las de clientes del grupo PU (publicos)."""
     sesion = requests.Session()
     token = autenticar(sesion)
+    publicos = clientes_del_grupo(sesion, token)
+    if publicos is None:
+        print("  (la API no expone Customer: no se filtra por grupo PU)")
+    else:
+        print(f"  {len(publicos)} clientes del grupo {GRUPO_PUBLICOS}")
     resultado = []
     offset = 0
     while True:
@@ -87,7 +113,8 @@ def fetch_cotizaciones(desde: str = "2025-01-01") -> list[dict]:
             "__offset__": offset,
         })
         registros = datos.get("data") or []
-        resultado += [{k: r.get(k) for k in CAMPOS} for r in registros]
+        resultado += [{k: r.get(k) for k in CAMPOS} for r in registros
+                      if publicos is None or r.get("CustCode") in publicos]
         if not datos.get("has_more") or not registros:
             break
         offset += len(registros)

@@ -752,8 +752,10 @@ def detalle(licitacion_id):
     items = db.get_items(conn, licitacion_id)
     ofertas = db.get_ofertas(conn, licitacion_id)
     coincidencias = db.get_coincidencias(conn, licitacion_id)
+    ordenes = db.get_ordenes_compra(conn, licitacion_id)
     conn.close()
-    return render_template("detalle.html", lic=lic, items=items, ofertas=ofertas, coincidencias=coincidencias)
+    return render_template("detalle.html", lic=lic, items=items, ofertas=ofertas,
+                           coincidencias=coincidencias, ordenes=ordenes)
 
 
 def _autenticado():

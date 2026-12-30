@@ -120,6 +120,33 @@ CREATE TABLE IF NOT EXISTS participaciones (
 );
 CREATE INDEX IF NOT EXISTS idx_participaciones_lic ON participaciones(licitacion_id);
 
+-- Ordenes de compra de los procesos adjudicados (lo adjudicado, total y por
+-- renglon). Un proceso puede tener varias OC (adjudicacion parcial).
+CREATE TABLE IF NOT EXISTS ordenes_compra (
+    licitacion_id INTEGER NOT NULL REFERENCES licitaciones(id) ON DELETE CASCADE,
+    numero_oc TEXT NOT NULL,
+    proveedor TEXT,
+    cuit TEXT,
+    importe_total REAL,
+    moneda TEXT,
+    fecha TEXT,
+    PRIMARY KEY (licitacion_id, numero_oc)
+);
+CREATE TABLE IF NOT EXISTS oc_renglones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    licitacion_id INTEGER NOT NULL REFERENCES licitaciones(id) ON DELETE CASCADE,
+    numero_oc TEXT NOT NULL,
+    numero_renglon TEXT,
+    codigo_item TEXT,
+    descripcion TEXT,
+    cantidad REAL,
+    unidad TEXT,
+    precio_unitario REAL,
+    total REAL,
+    moneda TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_oc_renglones_lic ON oc_renglones(licitacion_id);
+
 -- Resultado de la ultima ingesta por fuente: si fallo, el buscador avisa
 -- al filtrar por esa fuente (los datos mostrados pueden estar viejos).
 CREATE TABLE IF NOT EXISTS estado_fuentes (
@@ -682,6 +709,112 @@ def set_ofertas_oc(conn, fuente, numero_proceso, adjudicatarios):
         )
     conn.commit()
     return True
+
+
+def _solo_digitos(cuit):
+    return re.sub(r"\D", "", cuit or "")
+
+
+def mis_cuits():
+    """CUIT con los que IcomSalud opera en los portales (en BAC/COMPR.AR
+    figura como SEDESA S.A.). Se pueden definir mas en MIS_CUITS (separados
+    por coma)."""
+    import os
+    crudo = os.environ.get("MIS_CUITS", "30-71069826-7")
+    return {_solo_digitos(c) for c in crudo.split(",") if _solo_digitos(c)}
+
+
+def es_nuestro_cuit(cuit):
+    return _solo_digitos(cuit) in mis_cuits()
+
+
+def guardar_oc(conn, fuente, numero_proceso, oc):
+    """Guarda una orden de compra (`oc`: numero_oc, proveedor, cuit, monto,
+    moneda, fecha_oferta, renglones=[{numero_renglon, codigo_item, descripcion,
+    cantidad, unidad, precio_unitario, total, moneda}]) de un proceso. Solo
+    escribe si es nueva o cambio. Devuelve True si guardo algo."""
+    row = conn.execute(
+        "SELECT id FROM licitaciones WHERE fuente=? AND numero_proceso=?",
+        (fuente, numero_proceso),
+    ).fetchone()
+    if not row or not oc.get("numero_oc"):
+        return False
+    lic_id = row["id"]
+    previo = conn.execute(
+        "SELECT importe_total, cuit FROM ordenes_compra WHERE licitacion_id=? AND numero_oc=?",
+        (lic_id, oc["numero_oc"]),
+    ).fetchone()
+    n_prev = conn.execute(
+        "SELECT COUNT(*) c FROM oc_renglones WHERE licitacion_id=? AND numero_oc=?",
+        (lic_id, oc["numero_oc"]),
+    ).fetchone()["c"]
+    renglones = oc.get("renglones") or []
+    if previo and previo["importe_total"] == oc.get("monto") and n_prev == len(renglones):
+        return False
+    conn.execute(
+        """INSERT INTO ordenes_compra (licitacion_id, numero_oc, proveedor, cuit, importe_total, moneda, fecha)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(licitacion_id, numero_oc) DO UPDATE SET proveedor=excluded.proveedor,
+             cuit=excluded.cuit, importe_total=excluded.importe_total, moneda=excluded.moneda,
+             fecha=excluded.fecha""",
+        (lic_id, oc["numero_oc"], oc.get("proveedor"), oc.get("cuit"), oc.get("monto"),
+         oc.get("moneda"), oc.get("fecha_oferta")),
+    )
+    conn.execute("DELETE FROM oc_renglones WHERE licitacion_id=? AND numero_oc=?", (lic_id, oc["numero_oc"]))
+    if renglones:
+        conn.executemany(
+            """INSERT INTO oc_renglones (licitacion_id, numero_oc, numero_renglon, codigo_item,
+                   descripcion, cantidad, unidad, precio_unitario, total, moneda)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [(lic_id, oc["numero_oc"], r.get("numero_renglon"), r.get("codigo_item"),
+              r.get("descripcion"), r.get("cantidad"), r.get("unidad"), r.get("precio_unitario"),
+              r.get("total"), r.get("moneda")) for r in renglones],
+        )
+    conn.commit()
+    return True
+
+
+def numeros_con_oc(conn, fuente):
+    """Numeros de proceso de `fuente` que ya tienen alguna orden de compra."""
+    try:
+        rows = conn.execute(
+            """SELECT DISTINCT l.numero_proceso FROM ordenes_compra o
+               JOIN licitaciones l ON l.id = o.licitacion_id WHERE l.fuente = ?""",
+            (fuente,),
+        ).fetchall()
+    except Exception:
+        return set()
+    return {r["numero_proceso"] for r in rows}
+
+
+def procesos_participados(conn, fuente):
+    """Numeros de proceso de `fuente` en los que IcomSalud cotizo (Oppen)."""
+    try:
+        rows = conn.execute(
+            """SELECT DISTINCT l.numero_proceso FROM participaciones p
+               JOIN licitaciones l ON l.id = p.licitacion_id WHERE l.fuente = ?""",
+            (fuente,),
+        ).fetchall()
+    except Exception:
+        return set()
+    return {r["numero_proceso"] for r in rows}
+
+
+def get_ordenes_compra(conn, licitacion_id):
+    """[{orden + 'renglones': [...] + 'es_nuestra'}] de un proceso."""
+    try:
+        ordenes = [dict(r) for r in conn.execute(
+            "SELECT * FROM ordenes_compra WHERE licitacion_id=? ORDER BY numero_oc", (licitacion_id,)
+        ).fetchall()]
+        for o in ordenes:
+            o["es_nuestra"] = es_nuestro_cuit(o["cuit"])
+            o["renglones"] = [dict(r) for r in conn.execute(
+                "SELECT * FROM oc_renglones WHERE licitacion_id=? AND numero_oc=? ORDER BY id",
+                (licitacion_id, o["numero_oc"]),
+            ).fetchall()]
+        return ordenes
+    except Exception:
+        return []
 
 
 def get_ofertas(conn, licitacion_id):

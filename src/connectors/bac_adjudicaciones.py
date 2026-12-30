@@ -57,6 +57,52 @@ def extraer_oc(texto: str) -> dict | None:
     }
 
 
+def _precio(texto: str):
+    """'ARS 12.300,00' / 'ARS $6.150.000,00' -> ('ARS', 12300.0)"""
+    m = re.search(r"([A-Z]{3})\s*\$?\s*([\d.,]+)", texto or "")
+    return (m.group(1), _num_ar(m.group(2))) if m else (None, None)
+
+
+def extraer_renglones_oc(page) -> list[dict]:
+    """Renglones de la OC abierta (tabla "Detalle del documento contractual":
+    cantidad, precio unitario y total por renglon). Ubica las columnas por el
+    texto del encabezado -- la otra tabla con renglones ("Detalle de
+    entrega") no tiene precios, asi que se descarta."""
+    renglones = []
+    for tabla in page.locator("table").all():
+        filas = tabla.locator("tr").all()
+        if not filas:
+            continue
+        cab = [" ".join((th.text_content() or "").split()).lower() for th in filas[0].locator("th, td").all()]
+        if not ("precio unitario" in cab and "total" in cab and "renglón" in cab):
+            continue
+        col = {nombre: cab.index(nombre) for nombre in cab}
+        for tr in filas[1:]:
+            tds = tr.locator("> td").all()
+            if len(tds) < len(cab):
+                continue
+            def cel(nombre):
+                i = col.get(nombre)
+                return " ".join((tds[i].text_content() or "").split()) if i is not None else ""
+            cantidad = _num_ar(cel("cantidad")) if cel("cantidad") else None
+            moneda, unitario = _precio(cel("precio unitario"))
+            _, total = _precio(cel("total"))
+            descripcion = re.sub(r"\s*Ver más\s*$", "", cel("descripción"))
+            renglones.append({
+                "numero_renglon": cel("renglón"),
+                "codigo_item": cel("código catálogo"),
+                "descripcion": descripcion,
+                "cantidad": cantidad,
+                "unidad": cel("unidad medida") or None,
+                "precio_unitario": unitario,
+                "total": total,
+                "moneda": moneda,
+            })
+        if renglones:
+            break
+    return renglones
+
+
 def _esperar_lista(page):
     page.wait_for_selector(TABLA, timeout=30000)
     page.wait_for_timeout(1200)  # sin esto a veces se lee la tabla vacia
@@ -104,10 +150,13 @@ def _leer_proceso(page, numero: str) -> list[dict]:
     n_oc = len(links_oc())
     adjudicatarios = []
     for j in range(n_oc):
+        numero_oc = links_oc()[j].inner_text().strip()
         with page.expect_navigation(timeout=30000):
             links_oc()[j].click()
         dato = extraer_oc(page.inner_text("body"))
         if dato:
+            dato["numero_oc"] = numero_oc
+            dato["renglones"] = extraer_renglones_oc(page)
             adjudicatarios.append(dato)
         page.go_back(wait_until="domcontentloaded")
     page.go_back(wait_until="domcontentloaded")
@@ -116,12 +165,15 @@ def _leer_proceso(page, numero: str) -> list[dict]:
 
 
 def fetch(conocidos=None, max_procesos: int | None = 150, max_paginas: int | None = None,
-          presupuesto_seg: float | None = 1500) -> list[dict]:
+          presupuesto_seg: float | None = 1500, solo=None) -> list[dict]:
     """[{"numero_proceso", "ofertas": [adjudicatario, ...]}] de los procesos
     "Adjudicado" de los ultimos 30 dias que todavia no estan en `conocidos`.
     `max_procesos` acota el trabajo por corrida (el resto queda para la
     siguiente: la ingesta es incremental). `presupuesto_seg` corta la corrida
-    por tiempo (el portal es lento y el workflow tiene un tope total)."""
+    por tiempo (el portal es lento y el workflow tiene un tope total).
+    `solo`: si se pasa (set de numeros de proceso), se leen unicamente esos
+    (p.ej. los procesos en los que participamos) y se corta apenas se
+    encuentran todos."""
     inicio = time.time()
 
     def sin_tiempo():
@@ -140,11 +192,14 @@ def fetch(conocidos=None, max_procesos: int | None = 150, max_paginas: int | Non
             for pagina in range(1, total + 1):
                 if (max_procesos and len(resultado) >= max_procesos) or sin_tiempo():
                     break
+                if solo is not None and not (solo - conocidos):
+                    break  # ya se leyeron todos los pedidos
                 try:
                     if pagina > 1:
                         page.evaluate("__doPostBack('ctl00$CPH1$GridListaPliegos', 'Page$" + str(pagina) + "')")
                         _esperar_lista(page)
-                    objetivos = [n for n, e in _filas(page) if e == "Adjudicado" and n not in conocidos]
+                    objetivos = [n for n, e in _filas(page)
+                                 if e == "Adjudicado" and n not in conocidos and (solo is None or n in solo)]
                 except Exception as e:
                     print(f"  ! error leyendo pagina {pagina}: {e}")
                     continue

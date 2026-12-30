@@ -103,6 +103,37 @@
   <p class="meta" style="margin-top:-18px;margin-bottom:24px;">★ marca la oferta de menor monto, no necesariamente la adjudicataria (la adjudicación también pondera criterios técnicos).</p>
   {% endif %}
 
+  {% if ordenes %}
+  <h2>Adjudicado — órdenes de compra</h2>
+  {% for o in ordenes %}
+  <div class="table-wrap" style="margin-bottom:22px;">
+    <div style="padding:12px 14px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:6px 22px;align-items:baseline;">
+      <span><b>OC {{ o.numero_oc }}</b>{% if o.fecha %} · {{ o.fecha }}{% endif %}</span>
+      <span>Adjudicada a <b>{{ o.proveedor or '—' }}</b>{% if o.cuit %} ({{ o.cuit }}){% endif %}
+        {% if o.es_nuestra %}<span style="color:var(--brand-teal);font-weight:700;">★ somos nosotros</span>{% endif %}</span>
+      <span>Total: <b>{% if o.importe_total is not none %}{{ '{:,.2f}'.format(o.importe_total) }} {{ o.moneda or '' }}{% else %}—{% endif %}</b></span>
+    </div>
+    {% if o.renglones %}
+    <table>
+      <thead><tr><th>Renglón</th><th>Código</th><th>Descripción</th><th>Cantidad</th><th>Precio unitario</th><th>Total</th></tr></thead>
+      <tbody>
+        {% for r in o.renglones %}
+        <tr>
+          <td>{{ r.numero_renglon or '—' }}</td>
+          <td>{{ r.codigo_item or '—' }}</td>
+          <td>{{ r.descripcion or '—' }}</td>
+          <td>{% if r.cantidad is not none %}{{ '{:,.2f}'.format(r.cantidad) }} {{ r.unidad or '' }}{% else %}—{% endif %}</td>
+          <td class="monto">{% if r.precio_unitario is not none %}{{ '{:,.2f}'.format(r.precio_unitario) }}{% else %}—{% endif %}</td>
+          <td class="monto">{% if r.total is not none %}{{ '{:,.2f}'.format(r.total) }} {{ r.moneda or '' }}{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% endif %}
+
   {% if coincidencias %}
   <h2>Palabras clave encontradas en el proceso</h2>
   <div class="table-wrap" style="margin-bottom:28px;">
