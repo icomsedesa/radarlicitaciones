@@ -162,6 +162,7 @@
     background:var(--surface-2);border:1.5px solid transparent;cursor:pointer;
   }
   .kw-chip:hover{border-color:var(--border);}
+  .kw-chip.kw-todas .kw-text{font-style:italic;}
   .kw-chip.active{border-color:var(--brand-teal);background:var(--src-comprar-soft);}
   .kw-chip .kw-text{flex:1;min-width:0;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .kw-chip.active .kw-text{color:var(--brand-teal-dark);}
@@ -216,7 +217,7 @@
   <aside class="sidebar">
     <div class="kw-panel">
       <div class="kw-title">Palabras clave</div>
-      <div class="kw-sub">Guardá palabras y tocá una para filtrar por ella. El número es cuántos procesos vigentes la contienen.</div>
+      <div class="kw-sub">Guardá palabras y tocá una para filtrar por ella, o usá «Cualquiera» para ver lo que contenga alguna. El número es cuántos <span id="kw-unidad">procesos</span> vigentes la contienen.</div>
       <div class="kw-add-row">
         <input type="text" id="kw-input" placeholder="Ej: aguja">
         <button type="button" id="kw-add-btn">+</button>
@@ -328,6 +329,12 @@
   const desdeInput = document.getElementById('desde');
   const hastaInput = document.getElementById('hasta');
   let currentPage = {{ pagina }};
+  let kwTodas = {{ 'true' if kw_todas else 'false' }};  // modo "cualquiera de mis palabras"
+
+  function vistaActual(){
+    const b = document.querySelector('.vista-btn.active');
+    return b && b.dataset.value === 'renglones' ? 'renglones' : 'documentos';
+  }
 
   function actualizarQClear(){
     qWrap.classList.toggle('has-value', qInput.value.trim().length > 0);
@@ -336,6 +343,7 @@
   function currentParams(){
     const p = new URLSearchParams();
     if (qInput.value.trim()) p.set('q', qInput.value.trim());
+    if (kwTodas) p.set('kw', 'todas');
     const fuente = document.querySelector('.pill[data-param="fuente"].active:not([data-clear])');
     if (fuente) p.set('fuente', fuente.dataset.value);
     if (document.querySelector('.pill[data-param="renglones"].active')) p.set('renglones', '1');
@@ -360,6 +368,9 @@
     // ya se actualizo por AJAX, dando numeros que no cierran entre si.
     const p = new URLSearchParams();
     if (qInput.value.trim()) p.set('q', qInput.value.trim());
+    if (kwTodas) p.set('kw', 'todas');
+    if (vistaActual() === 'renglones') p.set('vista', 'renglones');
+    else if (document.querySelector('.pill[data-param="renglones"].active')) p.set('renglones', '1');
     if (document.querySelector('.pill[data-param="vigentes"].active')) p.set('vigentes', '1');
     if (document.querySelector('.pill[data-param="historial"].active')) p.set('historial', '1');
     const urg = document.querySelector('.pill[data-param="urgencia"].active');
@@ -408,12 +419,13 @@
 
   qInput.addEventListener('input', () => {
     currentPage = 1;
+    kwTodas = false;
     actualizarQClear();
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => aplicar(true), 350);
   });
   qInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); currentPage = 1; clearTimeout(debounceTimer); aplicar(true); }
+    if (e.key === 'Enter') { e.preventDefault(); currentPage = 1; kwTodas = false; clearTimeout(debounceTimer); aplicar(true); }
   });
 
   qClear.addEventListener('click', () => {
@@ -461,8 +473,10 @@
       btn.classList.add('active');
       const esRenglones = btn.dataset.value === 'renglones';
       pillConRenglones.classList.toggle('hidden', esRenglones);
+      qInput.placeholder = esRenglones ? 'Buscar en la descripción de los renglones o por N° de proceso...' : 'Buscar por título, descripción, organismo o N° de proceso...';
       if (esRenglones) pillConRenglones.classList.remove('active');
       aplicar(true);
+      kwRecontar();
     });
   });
 
@@ -531,11 +545,18 @@
       kwList.innerHTML = '<div class="kw-empty">Todavía no agregaste ninguna.</div>';
       return;
     }
+    const todas = document.createElement('div');
+    todas.className = 'kw-chip kw-todas' + (kwTodas ? ' active' : '');
+    todas.dataset.todas = '1';
+    todas.dataset.word = '';
+    todas.innerHTML = '<span class="kw-text">Cualquiera de mis palabras</span><span class="kw-count">…</span>';
+    kwList.appendChild(todas);
+    kwContar('', todas.querySelector('.kw-count'), true);
     kwPalabras.forEach(palabra => {
       const chip = document.createElement('div');
       chip.className = 'kw-chip';
       chip.dataset.word = palabra;
-      if (qInput.value.trim().toLowerCase() === palabra.toLowerCase()) chip.classList.add('active');
+      if (!kwTodas && qInput.value.trim().toLowerCase() === palabra.toLowerCase()) chip.classList.add('active');
       chip.innerHTML = `<span class="kw-text"></span><span class="kw-count">…</span><button type="button" class="kw-remove" title="Quitar">×</button>`;
       chip.querySelector('.kw-text').textContent = palabra;
       kwList.appendChild(chip);
@@ -543,8 +564,9 @@
     });
   }
 
-  function kwContar(palabra, el){
-    fetch('/api/contar?q=' + encodeURIComponent(palabra))
+  function kwContar(palabra, el, todas){
+    const url = '/api/contar?vista=' + vistaActual() + (todas ? '&kw=todas' : '&q=' + encodeURIComponent(palabra));
+    fetch(url)
       .then(r => r.json())
       .then(data => { el.textContent = data.count; })
       .catch(() => { el.textContent = '—'; });
@@ -552,7 +574,19 @@
 
   function sincronizarPalabrasClave(){
     document.querySelectorAll('.kw-chip').forEach(chip => {
-      chip.classList.toggle('active', qInput.value.trim().toLowerCase() === chip.dataset.word.toLowerCase());
+      if (chip.dataset.todas) { chip.classList.toggle('active', kwTodas); return; }
+      chip.classList.toggle('active', !kwTodas && qInput.value.trim().toLowerCase() === chip.dataset.word.toLowerCase());
+    });
+  }
+
+  // los numeros de las palabras cuentan procesos (Documentos) o renglones
+  // (Renglones): al cambiar de vista hay que volver a pedirlos.
+  function kwRecontar(){
+    document.getElementById('kw-unidad').textContent = vistaActual() === 'renglones' ? 'renglones' : 'procesos';
+    document.querySelectorAll('.kw-chip').forEach(chip => {
+      const el = chip.querySelector('.kw-count');
+      el.textContent = '…';
+      kwContar(chip.dataset.word, el, !!chip.dataset.todas);
     });
   }
 
@@ -585,8 +619,14 @@
       return;
     }
     currentPage = 1;
-    const yaActivo = qInput.value.trim().toLowerCase() === chip.dataset.word.toLowerCase();
-    qInput.value = yaActivo ? '' : chip.dataset.word;
+    if (chip.dataset.todas) {
+      kwTodas = !kwTodas;
+      qInput.value = '';
+    } else {
+      const yaActivo = !kwTodas && qInput.value.trim().toLowerCase() === chip.dataset.word.toLowerCase();
+      kwTodas = false;
+      qInput.value = yaActivo ? '' : chip.dataset.word;
+    }
     aplicar(true);
   });
 
@@ -607,6 +647,7 @@
   }
 
   actualizarQClear();
+  if (vistaActual() === 'renglones') document.getElementById('kw-unidad').textContent = 'renglones';
   migrarPalabrasLocales().then(kwRenderizar);
 })();
 </script>

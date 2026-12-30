@@ -189,52 +189,101 @@ def _texto_faltante(fecha_apertura, urgencia):
     return f"{dias} días"
 
 
-def _por_fuente_actual(conn=None):
-    """Desglose de procesos por fuente bajo los MISMOS filtros que la
-    busqueda actual (vigentes/urgencia/fechas/historial/texto), sin el
-    propio filtro de fuente -- lo usan tanto el render inicial de las pills
-    (_buscar) como /api/fuentes, al que el front pega despues de cada
-    busqueda AJAX para que las pills no queden mostrando un numero de una
-    busqueda anterior mientras la tabla de resultados ya cambio."""
-    q = request.args.get("q", "").strip()
-    solo_vigentes = request.args.get("vigentes", "") == "1"
-    urgencia = request.args.get("urgencia", "").strip()
-    apertura_desde = request.args.get("desde", "").strip()
-    apertura_hasta = request.args.get("hasta", "").strip()
-    mostrar_historial = request.args.get("historial", "") == "1"
+def _vista_actual():
+    return "renglones" if request.args.get("vista") == "renglones" else "documentos"
 
+
+def _filtros_proceso(params):
+    """Filtros a nivel del proceso (vigentes, urgencia, fechas, historial):
+    se aplican igual en las dos vistas, porque un renglon "pertenece" al
+    proceso que lo trae (apertura, urgencia, etc. son del proceso)."""
     where = []
-    params = {}
-    if solo_vigentes:
+    if request.args.get("vigentes", "") == "1":
         where.append("base.estado IN ('Publicado', 'active')")
+    urgencia = request.args.get("urgencia", "").strip()
     if urgencia:
         where.append("base.urgencia = :urgencia")
         params["urgencia"] = urgencia
+    apertura_desde = request.args.get("desde", "").strip()
     if apertura_desde:
         where.append("date(base.fecha_apertura) >= :desde")
         params["desde"] = apertura_desde
+    apertura_hasta = request.args.get("hasta", "").strip()
     if apertura_hasta:
         where.append("date(base.fecha_apertura) <= :hasta")
         params["hasta"] = apertura_hasta
-    if not mostrar_historial:
+    if request.args.get("historial", "") != "1":
+        # por defecto solo se muestran procesos con apertura futura -- los
+        # cerrados y los que no tienen fecha cargada quedan afuera salvo
+        # que el usuario pida ver el historial completo.
         where.append("base.urgencia IN ('rojo', 'amarillo', 'verde')")
-    if q:
-        where.append(
-            "(base.titulo LIKE :q OR base.descripcion LIKE :q "
-            "OR base.organismo LIKE :q OR base.numero_proceso LIKE :q)"
-        )
-        params["q"] = f"%{q}%"
-    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    return where
+
+
+def _condicion_texto(conn, vista, q, kw_todas, params):
+    """Condicion SQL de la busqueda de texto, o None si no hay texto.
+
+    - Documentos: busca en lo que NO es un renglon (titulo, descripcion,
+      organismo, numero de proceso).
+    - Renglones: busca en el propio renglon (descripcion/codigo) o por
+      numero de proceso -- no en el titulo/organismo, que traeria renglones
+      sin relacion real con la busqueda.
+    Con kw_todas ("cualquiera de mis palabras") se buscan TODAS las palabras
+    clave guardadas, unidas con OR."""
+    if kw_todas:
+        terminos = db.listar_palabras_clave(conn)
+        if not terminos:
+            return "0"  # sin palabras guardadas no hay nada que coincida
+    elif q:
+        terminos = [q]
+    else:
+        return None
+    if vista == "renglones":
+        campos = ("i.descripcion", "i.codigo_item", "base.numero_proceso")
+    else:
+        campos = ("base.titulo", "base.descripcion", "base.organismo", "base.numero_proceso")
+    partes = []
+    for n, termino in enumerate(terminos):
+        params[f"t{n}"] = f"%{termino}%"
+        partes.append("(" + " OR ".join(f"{c} LIKE :t{n}" for c in campos) + ")")
+    return "(" + " OR ".join(partes) + ")"
+
+
+def _por_fuente_actual(conn=None):
+    """Desglose por fuente bajo los MISMOS filtros que la busqueda actual
+    (vigentes/urgencia/fechas/historial/texto/vista), sin el propio filtro de
+    fuente -- lo usan tanto el render inicial de las pills (_buscar) como
+    /api/fuentes, al que el front pega despues de cada busqueda AJAX para
+    que las pills no queden mostrando un numero de una busqueda anterior
+    mientras la tabla de resultados ya cambio. En la vista Renglones cuenta
+    renglones; en Documentos, procesos."""
+    vista = _vista_actual()
+    params = {}
+    where = _filtros_proceso(params)
 
     conn_propia = conn is None
     if conn_propia:
         conn = db.get_connection()
+    cond = _condicion_texto(
+        conn, vista, request.args.get("q", "").strip(),
+        request.args.get("kw", "") == "todas", params,
+    )
+    if cond:
+        where.append(cond)
+    if vista == "renglones":
+        desde = "base JOIN licitacion_items i ON i.licitacion_id = base.id"
+    else:
+        desde = "base"
+        if request.args.get("renglones", "") == "1":
+            where.append("EXISTS (SELECT 1 FROM licitacion_items x WHERE x.licitacion_id = base.id)")
+    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+
     rows = conn.execute(
         f"""
         WITH base AS (SELECT *, {URGENCIA_CASE} AS urgencia FROM licitaciones)
-        SELECT fuente, COUNT(*) c FROM base
+        SELECT base.fuente AS fuente, COUNT(*) c FROM {desde}
         {where_sql}
-        GROUP BY fuente
+        GROUP BY base.fuente
         """,
         params,
     ).fetchall()
@@ -245,6 +294,7 @@ def _por_fuente_actual(conn=None):
 
 def _buscar():
     q = request.args.get("q", "").strip()
+    kw_todas = request.args.get("kw", "") == "todas"
     fuente = request.args.get("fuente", "").strip()
     solo_con_renglones = request.args.get("renglones", "") == "1"
     solo_vigentes = request.args.get("vigentes", "") == "1"
@@ -252,7 +302,7 @@ def _buscar():
     apertura_desde = request.args.get("desde", "").strip()
     apertura_hasta = request.args.get("hasta", "").strip()
     mostrar_historial = request.args.get("historial", "") == "1"
-    vista = "renglones" if request.args.get("vista") == "renglones" else "documentos"
+    vista = _vista_actual()
     try:
         pagina = max(1, int(request.args.get("pagina", "1")))
     except ValueError:
@@ -260,31 +310,12 @@ def _buscar():
 
     conn = db.get_connection()
 
-    # filtros a nivel del proceso -- se aplican igual en las dos vistas
-    # (documentos y renglones), porque un renglon "pertenece" al proceso
-    # que lo trae (fuente, apertura, urgencia, etc. son del proceso).
-    where = []
     params = {}
-    if solo_vigentes:
-        where.append("base.estado IN ('Publicado', 'active')")
-    if urgencia:
-        where.append("base.urgencia = :urgencia")
-        params["urgencia"] = urgencia
-    if apertura_desde:
-        where.append("date(base.fecha_apertura) >= :desde")
-        params["desde"] = apertura_desde
-    if apertura_hasta:
-        where.append("date(base.fecha_apertura) <= :hasta")
-        params["hasta"] = apertura_hasta
-    if not mostrar_historial:
-        # por defecto solo se muestran procesos con apertura futura -- los
-        # cerrados y los que no tienen fecha cargada quedan afuera salvo
-        # que el usuario pida ver el historial completo.
-        where.append("base.urgencia IN ('rojo', 'amarillo', 'verde')")
-
+    where = _filtros_proceso(params)
     if fuente:
         where.append("base.fuente = :fuente")
         params["fuente"] = fuente
+    texto = _condicion_texto(conn, vista, q, kw_todas, params)
 
     # con apertura futura primero (mas proxima primero), despues el resto.
     # OJO: "estado" no sirve como criterio aca -- su significado varia por
@@ -300,9 +331,8 @@ def _buscar():
         # en el titulo/organismo del proceso (que traeria renglones sin
         # relacion real con la busqueda).
         where_renglon = list(where)
-        if q:
-            where_renglon.append("(i.descripcion LIKE :q OR i.codigo_item LIKE :q OR base.numero_proceso LIKE :q)")
-            params["q"] = f"%{q}%"
+        if texto:
+            where_renglon.append(texto)
         where_sql = f"WHERE {' AND '.join(where_renglon)}" if where_renglon else ""
 
         query = f"""
@@ -340,9 +370,8 @@ def _buscar():
         ).fetchone()["c"]
     else:
         where_doc = list(where)
-        if q:
-            where_doc.append("(base.titulo LIKE :q OR base.descripcion LIKE :q OR base.organismo LIKE :q OR base.numero_proceso LIKE :q)")
-            params["q"] = f"%{q}%"
+        if texto:
+            where_doc.append(texto)
         where_sql = f"WHERE {' AND '.join(where_doc)}" if where_doc else ""
         having_sql = "HAVING COUNT(i.id) > 0" if solo_con_renglones else ""
 
@@ -396,6 +425,7 @@ def _buscar():
         rows=rows,
         total=total,
         q=q,
+        kw_todas=kw_todas,
         fuente=fuente,
         solo_con_renglones=solo_con_renglones,
         solo_vigentes=solo_vigentes,
@@ -616,18 +646,28 @@ def inicio():
 
 @app.route("/api/contar")
 def api_contar():
+    """Cuantos resultados vigentes tiene una palabra clave (o todas con
+    kw=todas), contados como la vista activa: procesos en Documentos,
+    renglones en Renglones."""
     q = request.args.get("q", "").strip()
-    if not q:
+    kw_todas = request.args.get("kw", "") == "todas"
+    if not q and not kw_todas:
         return {"count": 0}
+    vista = _vista_actual()
     conn = db.get_connection()
+    params = {}
+    where = ["base.urgencia IN ('rojo', 'amarillo', 'verde')"]
+    cond = _condicion_texto(conn, vista, q, kw_todas, params)
+    if cond:
+        where.append(cond)
+    desde = "base JOIN licitacion_items i ON i.licitacion_id = base.id" if vista == "renglones" else "base"
     count = conn.execute(
         f"""
         WITH base AS (SELECT *, {URGENCIA_CASE} AS urgencia FROM licitaciones)
-        SELECT COUNT(*) c FROM base
-        WHERE base.urgencia IN ('rojo', 'amarillo', 'verde')
-          AND (titulo LIKE :q OR descripcion LIKE :q OR organismo LIKE :q OR numero_proceso LIKE :q)
+        SELECT COUNT(*) c FROM {desde}
+        WHERE {' AND '.join(where)}
         """,
-        {"q": f"%{q}%"},
+        params,
     ).fetchone()["c"]
     conn.close()
     return {"count": count}
